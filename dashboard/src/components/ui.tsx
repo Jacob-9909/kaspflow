@@ -10,6 +10,31 @@ export function MetaList({ items, className = "" }: { items: ReactNode[]; classN
   );
 }
 
+/** 불러오는 동안의 자리 표시. 회색 면은 화면 낭독기에서 가리고 문구만 한 번 읽어 준다 (ui-pattern-atlas: skeleton).
+ *  rows 를 주면 표 줄 모양으로 그려, 다 불러왔을 때 아래 내용이 덜 밀린다. */
+export function Skeleton({ kind = "block", rows, label = "불러오는 중" }: { kind?: "head" | "block"; rows?: number; label?: string }) {
+  return (
+    <div role="status" aria-busy="true" className={rows ? "skeleton-rows" : undefined}>
+      <span className="sr-only">{label}</span>
+      {rows ? Array.from({ length: rows }, (_, i) => <div key={i} className="skeleton row" aria-hidden="true" />)
+        : <div className={`skeleton ${kind}`} aria-hidden="true" />}
+    </div>
+  );
+}
+
+/** 표 한 줄을 여는 진짜 링크. 줄 전체를 누르는 건 마우스용 보조이고, 키보드 이동과 새 탭으로 열기는 이 링크가 맡는다
+ *  (ui-pattern-atlas: data-table). 보통 누르기만 화면 안에서 열고, Ctrl·Cmd·가운데 버튼은 브라우저에 맡긴다. */
+export function RowLink({ href, onOpen, children }: { href: string; onOpen: () => void; children: ReactNode }) {
+  return (
+    <a className="row-link" href={href} onClick={(e) => {
+      e.stopPropagation();
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      onOpen();
+    }}>{children}</a>
+  );
+}
+
 /** 오른쪽 꺾쇠 (자세히 보기) */
 export function Chevron() {
   return <svg className="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>;

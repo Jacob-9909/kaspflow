@@ -211,6 +211,8 @@ a:focus-visible, .term-btn:focus-visible { border-radius: var(--r-xs); } /* 모�
 .table th[scope="row"], .table td:first-child, .table thead th:first-child { text-align: left; }
 .table tr.on > * { background: var(--accent-weak); }
 .table tr.clickable { cursor: pointer; }
+.row-link { color: inherit; text-decoration: none; }
+.table tr.clickable:has(.row-link:focus-visible) > * { background: var(--surface-2); }
 .table tr.clickable > * { transition: background-color var(--dur) var(--ease); }
 .table tr.clickable:hover > * { background: var(--surface-2); }
 /* 줄 전체가 하나의 둥근 면처럼 보이게 양 끝 칸만 둥글린다 */
@@ -270,13 +272,22 @@ a:focus-visible, .term-btn:focus-visible { border-radius: var(--r-xs); } /* 모�
 .range52 .dot { position: absolute; top: -4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: var(--text); box-shadow: 0 0 0 3px var(--bg); }
 .head-verdict { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s1); }
 .head-verdict small { color: var(--text-faint); font-size: var(--fs-caption); }
-.head-actions { display: flex; gap: var(--s2); margin-left: auto; }
+.head-actions { position: relative; display: flex; gap: var(--s2); margin-left: auto; }
+/* 복사 결과 문구. 버튼 줄 아래 여백에 띄워 나타나고 사라질 때 화면이 밀리지 않게 한다 */
+.head-status { position: absolute; top: 100%; right: 0; margin: 2px 0 0; font-size: var(--fs-caption); line-height: 1.4; color: var(--text-muted); white-space: nowrap; }
+.btn.toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.btn.toggle[aria-pressed="true"] svg { fill: currentColor; }
+.head-actions .btn.toggle[aria-pressed="true"] { background: var(--surface-3); }
 .head-actions .btn:not(.primary), .banner .btn { background: var(--surface); } /* 회색 바탕 위라 흰 면으로 */
 .head-actions .btn:not(.primary):hover:not(:disabled), .banner .btn:hover { background: var(--surface-3); }
 
 /* 종목 탭 막대 */
 .tabbar { position: sticky; top: var(--topbar-h); z-index: 15; margin: 0 0 var(--s6); background: var(--bg); border-bottom: 1px solid var(--border); }
 .tabbar [role="tablist"] { display: flex; gap: var(--s1); overflow-x: auto; scrollbar-width: none; }
+/* 가려진 탭이 있는 쪽 가장자리를 흐리게 (스크롤 막대를 숨겨서 이것이 탭이 더 있다는 유일한 단서다) */
+.tabbar [role="tablist"][data-more-end] { mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); }
+.tabbar [role="tablist"][data-more-start] { mask-image: linear-gradient(90deg, transparent, #000 48px); }
+.tabbar [role="tablist"][data-more-start][data-more-end] { mask-image: linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
 .tabbar [role="tab"] { position: relative; display: inline-flex; align-items: center; gap: var(--s2); min-height: 52px; padding: 0 var(--s3); border: 0;
   background: none; color: var(--text-faint); font-size: var(--fs-body); font-weight: 600; white-space: nowrap; cursor: pointer; transition: color var(--dur) var(--ease); }
 .tabbar [role="tab"]:hover:not([aria-disabled]) { color: var(--text); }
@@ -307,6 +318,13 @@ a:focus-visible, .term-btn:focus-visible { border-radius: var(--r-xs); } /* 모�
   animation: shimmer 1.4s infinite; border-radius: var(--r-lg); }
 .skeleton.head { height: 72px; margin-bottom: var(--s6); } .skeleton.chart { height: 380px; } .skeleton.block { height: 420px; }
 @keyframes shimmer { to { background-position: -200% 0; } }
+.card .skeleton { background-image: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%); }
+.skeleton-rows { display: grid; gap: var(--s2); }
+.skeleton.row { height: 56px; border-radius: var(--r-md); }
+/* 아래 전역 규칙은 길이만 0 에 가깝게 줄여 무한 반복이 깜박이게 된다. 반짝임은 아예 멈춘다 */
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+.stats-empty { margin: 0 0 var(--s5); padding: var(--s4) var(--s5); border-radius: var(--r-md); background: var(--surface-2); color: var(--text-muted); font-size: var(--fs-sm); }
+.stats-empty b { color: var(--text); font-weight: 700; }
 .card.empty h2 { margin-bottom: var(--s2); } .card.empty p { color: var(--text-muted); margin: 0; }
 .disclaimer { color: var(--text-faint); font-size: var(--fs-caption); line-height: 1.6; margin: 0; }
 

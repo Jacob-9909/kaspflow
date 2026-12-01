@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { api, type MarketOverview, type MarketRow, type WatchOverviewItem } from "../api";
 import { HORIZONS, HORIZON_SHORT, date, dirClass, num, pct, signed, usd } from "../format";
 import { GROUPS, ModuleLead, groupScore } from "./Report";
+import { RowLink, Skeleton } from "./ui";
 import { DivBars, SegBar, ZoneScale } from "./Viz";
 
 const PERIODS = [["d1", "1일"], ["w1", "1주"], ["m1", "1개월"], ["m3", "3개월"], ["ytd", "연초 이후"]] as const;
@@ -80,9 +81,9 @@ function WatchMatrix({ items, onOpen, onPick }: { items: WatchOverviewItem[]; on
             const open = () => (x.run_id ? onOpen(x.run_id) : onPick(x.symbol));
             const mod = (k: string) => x.modules.find((m) => m.key === k);
             return (
-              <tr key={x.symbol} className="clickable" tabIndex={0} onClick={open} onKeyDown={(e) => { if (e.key === "Enter") open(); }}>
+              <tr key={x.symbol} className="clickable" onClick={open}>
                 <th scope="row">
-                  <span className="strat-name">{x.symbol}</span>
+                  <RowLink href={x.run_id ? `/?run=${x.run_id}` : `/?s=${x.symbol}`} onOpen={open}><span className="strat-name">{x.symbol}</span></RowLink>
                   <div className="origin">{x.price === null ? "첫 판단 전" : <>{usd(x.price)} <span className={`num ${dirClass(x.change, 0.0005)}`}>{pct(x.change)}</span></>}</div>
                 </th>
                 {HORIZONS.map((h) => {
@@ -127,7 +128,7 @@ export default function Market({ onOpen, onPick }: { onOpen: (id: string) => voi
       {err && (
         <div className="banner error" role="alert"><span>{err}</span><button className="btn ghost" onClick={load}>다시 시도</button></div>
       )}
-      {!m && !err && <div className="skeleton block" aria-busy="true" />}
+      {!m && !err && <Skeleton label="시장 정세를 불러오는 중" />}
       {m && (
         <div className="stack">
           <section className="card" aria-labelledby="mk-regime">
@@ -179,7 +180,7 @@ export default function Market({ onOpen, onPick }: { onOpen: (id: string) => voi
 
           <section className="card" aria-labelledby="mk-watch">
             <h2 id="mk-watch">관심 종목 한눈에 <span className="sub">가장 최근 판단. 칸의 숫자는 -100(매도 쪽)부터 +100(매수 쪽), 줄을 누르면 그 결과가 열립니다</span></h2>
-            {watch ? <WatchMatrix items={watch} onOpen={onOpen} onPick={onPick} /> : <p className="hint">불러오는 중…</p>}
+            {watch ? <WatchMatrix items={watch} onOpen={onOpen} onPick={onPick} /> : <Skeleton rows={6} label="관심 종목을 불러오는 중" />}
           </section>
         </div>
       )}

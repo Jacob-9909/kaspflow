@@ -1,9 +1,9 @@
 /** 홈(검색·소개·최근 판단)과 판단 기록(적중률). 판단 기록이 곧 이 검증기 자체의 사후 검증이다. */
 import { useEffect, useState } from "react";
 import { api, type RunsResponse, type Verdict, type WatchItem, type WatchResponse } from "../api";
-import { HORIZON_LABEL, HORIZON_SHORT, VERDICT_LABEL, ago, dateTime, dirClass, pct, signed } from "../format";
+import { HORIZON_LABEL, HORIZON_SHORT, VERDICT_LABEL, ago, date, dateTime, dirClass, pct, signed } from "../format";
 import Search from "./Search";
-import { Chevron } from "./ui";
+import { Chevron, RowLink, Skeleton } from "./ui";
 
 const POPULAR = ["NVDA", "AAPL", "MSFT", "TSLA", "AMZN", "GOOGL", "META", "AMD", "PLTR", "SPY", "QQQ", "BTC-USD"];
 /** 무엇을 따져 보는지: 요약 화면의 '지금 상황' 과 같은 두 축(회사, 타이밍) + 시뮬레이션 */
@@ -23,10 +23,9 @@ export function RunsTable({ data, onOpen, compact = false }: { data: RunsRespons
         </thead>
         <tbody>
           {data.runs.map((r) => (
-            <tr key={r.id} className="clickable" tabIndex={0} onClick={() => onOpen(r.id)}
-                onKeyDown={(e) => { if (e.key === "Enter") onOpen(r.id); }}>
+            <tr key={r.id} className="clickable" onClick={() => onOpen(r.id)}>
               <td className="num">{dateTime(r.created_at)}{r.source === "auto" && <span className="tag">자동</span>}</td>
-              <th scope="row"><span className="strat-name">{r.symbol}</span><div className="origin">{r.name}</div></th>
+              <th scope="row"><RowLink href={`/?run=${r.id}`} onOpen={() => onOpen(r.id)}><span className="strat-name">{r.symbol}</span></RowLink><div className="origin">{r.name}</div></th>
               <td>{HORIZON_LABEL[r.horizon]}</td>
               <td><span className={`vbadge v-${r.verdict}`}>{VERDICT_LABEL[r.verdict]}</span></td>
               <td className={`num ${dirClass(r.score)}`}>{signed(r.score * 100, 0)}</td>
@@ -44,6 +43,12 @@ export function RunsTable({ data, onOpen, compact = false }: { data: RunsRespons
 
 function Stats({ data }: { data: RunsResponse }) {
   const s = data.stats;
+  if (!data.runs.length) return null;
+  // 평가된 판단이 없으면 0건과 '-' 칸 대신 언제 첫 적중률이 나오는지 알려 준다 (ui-pattern-atlas: empty-state)
+  if (!s.evaluated) {
+    const first = data.runs.filter((r) => !r.evaluated).map((r) => r.due).sort()[0];
+    return <p className="stats-empty">아직 기간이 끝난 판단이 없어 적중률이 없습니다.{first && <> 첫 평가는 <b className="num">{date(first)}</b>입니다.</>}</p>;
+  }
   return (
     <div className="stats">
       <div><span className="k">평가 완료</span><b className="num">{s.evaluated}건</b></div>
@@ -106,7 +111,7 @@ export function Home({ authed, onPick, onOpen }: { authed: boolean; onPick: (s: 
       <Watchlist authed={authed} onPick={onPick} onOpen={onOpen} />
       <section className="card">
         <h2>최근 판단 <span className="sub">직접 실행한 것만. 기간이 지나면 실제 수익률로 적중을 매깁니다</span></h2>
-        {data ? <><Stats data={data} /><RunsTable data={{ ...data, runs: data.runs.slice(0, 10) }} onOpen={onOpen} compact /></> : <p className="hint">불러오는 중…</p>}
+        {data ? <><Stats data={data} /><RunsTable data={{ ...data, runs: data.runs.slice(0, 10) }} onOpen={onOpen} compact /></> : <Skeleton rows={5} label="최근 판단을 불러오는 중" />}
       </section>
       <section className="modules-info" aria-labelledby="modules-title">
         <h2 id="modules-title" className="sr-only">무엇을 따져 보나</h2>
@@ -135,7 +140,7 @@ export function History({ onOpen }: { onOpen: (id: string) => void }) {
       </div>
       <p className="hint">판단 기간이 지나면 실제 수익률로 적중을 매깁니다. 매수는 +2% 초과, 매도는 -2% 미만, 관망은 ±5% 이내면 적중입니다 (midas-touch 판단 원장과 같은 기준).</p>
       {err && <p className="field-error" role="alert">기록을 불러오지 못했습니다: {err}</p>}
-      {data ? <><Stats data={data} /><RunsTable data={data} onOpen={onOpen} /></> : !err && <p className="hint">불러오는 중…</p>}
+      {data ? <><Stats data={data} /><RunsTable data={data} onOpen={onOpen} /></> : !err && <Skeleton rows={8} label="판단 기록을 불러오는 중" />}
     </section>
   );
 }
