@@ -19,7 +19,7 @@ import { Progress, RunPanel, type StepState } from "./components/Run";
 import Search, { rememberSymbol } from "./components/Search";
 import { Analogs, Fundamentals, News, Personas, Strategies, Valuation } from "./components/Sections";
 import { TabBar, type TabDef } from "./components/Tabs";
-import { Chevron, MetaList } from "./components/ui";
+import { Chevron, MetaList, Skeleton } from "./components/ui";
 import { HORIZON_LABEL, SECTOR_KO, big, date, dateTime, dirClass, pct, usd } from "./format";
 
 type View = "home" | "symbol" | "market" | "history" | "method";
@@ -152,7 +152,7 @@ function SymbolPage({ route, me, theme, onLogin, onTab, onRunSaved, onOpen }: {
   const [horizon, setHorizon] = useState<Horizon>("mid");
   const [strategy, setStrategy] = useState("");
   const [past, setPast] = useState<RunsResponse | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"" | "ok" | "fail">("");
   const [watch, setWatch] = useState<WatchResponse | null>(null);
   const [watchErr, setWatchErr] = useState<string | null>(null);
   const symbol = result?.symbol ?? route.symbol ?? quote?.symbol;
@@ -211,6 +211,18 @@ function SymbolPage({ route, me, theme, onLogin, onTab, onRunSaved, onOpen }: {
   // 분석 자체는 서버에서 끝까지 돌고 판단 기록에 저장된다.
   const stopStream = useRef<(() => void) | null>(null);
   useEffect(() => () => stopStream.current?.(), []);
+
+  // 결과는 버튼 글자를 바꾸지 않고 상태 문구로 알린다. 복사가 막힌 브라우저(권한 거부, http)에서도 '복사됨'이라 거짓말하지 않는다
+  // (ui-pattern-atlas: copy-link)
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      setCopied("ok");
+    } catch {
+      setCopied("fail");
+    }
+    setTimeout(() => setCopied(""), 4000);
+  };
 
   const run = (h: Horizon, pos: { qty: number; avg: number } | null) => {
     if (!symbol) return;
@@ -328,25 +340,27 @@ function SymbolPage({ route, me, theme, onLogin, onTab, onRunSaved, onOpen }: {
           )}
           <div className="head-actions">
             <button className="btn primary" onClick={focusRun} disabled={running}>{running ? "실행 중…" : result ? "다시 실행" : "검증·시뮬레이션 실행"}</button>
-            {result && (
-              <button className="btn outline" onClick={() => { navigator.clipboard?.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 2000); }}>
-                {copied ? "주소 복사됨" : "결과 공유"}
+            {result && <button className="btn outline" onClick={copyLink}>주소 복사</button>}
+            {/* 켜고 끄는 버튼은 이름을 그대로 두고 aria-pressed 와 채운 별로 상태를 보인다 (ui-pattern-atlas: toggle-button) */}
+            {me?.authenticated && (
+              <button className="btn outline toggle" aria-pressed={watched} onClick={toggleWatch}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" /></svg>관심 종목
               </button>
             )}
-            {me?.authenticated && (
-              <button className="btn outline" aria-pressed={watched} onClick={toggleWatch}>{watched ? "관심 종목에서 빼기" : "관심 종목 추가"}</button>
-            )}
+            <p className="head-status" role="status">
+              {copied === "ok" ? "결과 주소를 복사했습니다" : copied === "fail" ? "복사하지 못했습니다. 주소창의 주소를 직접 복사하세요" : ""}
+            </p>
             {watchErr && <p className="field-error" role="alert">{watchErr}</p>}
           </div>
         </header>
-      ) : !error && <div className="skeleton head" aria-busy="true" />}
+      ) : !error && <Skeleton kind="head" label="종목 정보를 불러오는 중" />}
 
       <TabBar tabs={tabs} active={active} onChange={onTab} label="종목 분석 메뉴" />
 
       <div className={withSide ? "layout" : "layout full"} role="tabpanel" id={`panel-${active}`} aria-labelledby={`tab-${active}`}>
         <div className="main-col">
           {active === "summary" && (
-            loadingRun ? <div className="skeleton block" aria-busy="true" />
+            loadingRun ? <Skeleton label="결과를 불러오는 중" />
               : running && steps ? <Progress steps={steps} queued={queued} />
               : result ? (
                 <div className="rpt">
@@ -427,7 +441,7 @@ function SymbolPage({ route, me, theme, onLogin, onTab, onRunSaved, onOpen }: {
           {active === "history" && (
             <section className="card">
               <h2>{symbol} 판단 기록</h2>
-              {past ? <RunsTable data={past} onOpen={onOpen} /> : <p className="hint">불러오는 중…</p>}
+              {past ? <RunsTable data={past} onOpen={onOpen} /> : <Skeleton rows={4} label="판단 기록을 불러오는 중" />}
             </section>
           )}
         </div>
