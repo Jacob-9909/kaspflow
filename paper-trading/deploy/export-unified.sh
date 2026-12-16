@@ -5,10 +5,7 @@ cd "$(dirname "$0")/.."
 ROOT=${PAPER_ROOT:-/home/ubuntu/kaspflow-paper}
 UNIFIED=$ROOT/unified-site
 [ -f "$ROOT/paper.db" ] || { echo '운영 모의투자 원장이 없습니다.' >&2; exit 1; }
-if [ -f "$UNIFIED/current/backtest/index.html" ] && [ ! -f "$ROOT/backtest.db" ]; then
-  echo '기존 백테스트 원장이 없습니다.' >&2
-  exit 1
-fi
+[ -f "$ROOT/backtest.db" ] || { echo '백테스트 원장이 없습니다.' >&2; exit 1; }
 mkdir -p "$UNIFIED"
 next=$(mktemp -d "$UNIFIED/.site.XXXXXXXX") || exit 1
 trap 'rm -rf -- "$next"' EXIT

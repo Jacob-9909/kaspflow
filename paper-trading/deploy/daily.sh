@@ -15,6 +15,11 @@ paper() { .venv/bin/python -m paper --db "$DB" "$@"; }
 status=0
 paper settle || status=1
 paper decide --watchlist || status=1
+# Do not replace the legacy site if its backtest ledger is missing.
+if [ ! -f "$ROOT/backtest.db" ]; then
+  echo '백테스트 원장이 없어 화면 배포를 건너뜁니다.' >&2
+  exit 1
+fi
 rm -rf "$SITE"
 if [ -f "$ROOT/backtest.db" ]; then
   # The replay ledger is not re-judged daily; it is only re-rendered beside the live one.

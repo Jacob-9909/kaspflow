@@ -9,6 +9,25 @@ from pathlib import Path
 
 
 class DailyExportTests(unittest.TestCase):
+    def test_missing_backtest_never_publishes_incomplete_legacy_site(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            (source / "deploy").mkdir(parents=True)
+            (source / ".venv/bin").mkdir(parents=True)
+            for name in ("daily.sh", "locked.py"):
+                shutil.copy(Path(__file__).resolve().parents[1] / "deploy" / name, source / "deploy")
+            python = source / ".venv/bin/python"
+            python.write_text('#!/bin/bash\necho "$*" >> "$PAPER_ROOT/calls"\n')
+            python.chmod(0o755)
+            (root / "site/backtest").mkdir(parents=True)
+            (root / "site/backtest/index.html").write_text("old")
+            env = {**os.environ, "PAPER_ROOT": str(root), "VERCEL_TOKEN": "unused"}
+            result = subprocess.run(["bash", str(source / "deploy/daily.sh")], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((root / "site/backtest/index.html").read_text(), "old")
+            self.assertNotIn("publish.py", (root / "calls").read_text())
+
     def test_missing_backtest_ledger_keeps_existing_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
