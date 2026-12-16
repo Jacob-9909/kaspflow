@@ -1,4 +1,5 @@
-const themeStorageKey = "kaspflow-paper-theme";
+const integrated = location.pathname === "/paper" || location.pathname.startsWith("/paper/");
+const themeStorageKey = integrated ? "kf-theme" : "kaspflow-paper-theme";
 const themes = ["system", "light", "dark"];
 
 try {
@@ -205,7 +206,8 @@ document.addEventListener("DOMContentLoaded", () => {
   theme.addEventListener("change", () => {
     document.documentElement.dataset.theme = theme.value;
     try {
-      localStorage.setItem(themeStorageKey, theme.value);
+      if (integrated && theme.value === "system") localStorage.removeItem(themeStorageKey);
+      else localStorage.setItem(themeStorageKey, theme.value);
     } catch {
       // The selected theme still applies to this page.
     }

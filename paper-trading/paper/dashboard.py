@@ -544,11 +544,12 @@ def render(data, symbol="", generated_at=None, base="", nav=False):
     decision_days = {decision["day"] for decision in decisions}
     coverage = (f'<p class="coverage">분석 기간 {date_range(min(decision_days), max(decision_days))}'
                 f' <span>{len(decision_days)}거래일</span></p>' if decision_days else "")
-    header = f"""<header><div class="frame mast"><strong>KASPFLOW <span>/ PAPER</span></strong>
+    home = "/" if base == "/paper" or base.startswith("/paper/") else "https://bit-kaspflow.duckdns.org/"
+    header = f"""<a class="skip" href="#main">본문으로 건너뛰기</a><header><div class="frame mast"><a class="brand" href="{home}" aria-label="kaspflow 홈"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-6 4 4 8-10M14 5h6v6" /></svg><strong>kaspflow</strong><span>모의투자</span></a>
     {switch}<div class="mast-settings"><span>{mode}</span>
     <label id="theme-setting" hidden>테마 <select id="theme">
       <option value="system">시스템</option><option value="light">라이트</option><option value="dark">다크</option>
-    </select></label></div></div></header><main class="frame">
+    </select></label></div></div></header><main id="main" class="frame">
     <div class="heading"><div><h1>{"분석 재생 백테스트" if replay else "모의매매 현황"}</h1>{coverage}</div>{picker}</div>"""
     if replay:
         header += ('<p class="note replay">과거 장 마감 분석을 현재 모델로 다시 판단한 결과입니다. '
