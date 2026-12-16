@@ -117,7 +117,7 @@ a:focus-visible, .term-btn:focus-visible { border-radius: var(--r-xs); } /* 모�
 
 /* 버튼·컨트롤 */
 /* 누르면 살짝 줄어드는 반응은 누를 수 있는 것 모두에 같은 값으로 */
-.btn, .chip, .topnav button, .segmented label, .brand {
+.btn, .chip, .topnav button, .topnav a, .segmented label, .brand {
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
     opacity var(--dur) var(--ease), transform var(--dur) var(--ease); }
 .btn:active:not(:disabled), .chip:active, .topnav button:active, .segmented label:active, .brand:active { transform: var(--press); }
@@ -157,10 +157,10 @@ a:focus-visible, .term-btn:focus-visible { border-radius: var(--r-xs); } /* 모�
 .brand small { color: var(--text-muted); font-size: var(--fs-caption); font-weight: 500; }
 .topsearch { max-width: 520px; width: 100%; justify-self: center; }
 .topnav { display: flex; align-items: center; gap: 2px; }
-.topnav button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-height: 40px; min-width: 40px; padding: 0 var(--s3);
+.topnav button, .topnav a { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-height: 40px; min-width: 40px; padding: 0 var(--s3);
   border-radius: var(--r-md); border: 0; background: transparent; cursor: pointer; color: var(--text-muted); font-size: var(--fs-body); font-weight: 600;
-  white-space: nowrap; }
-.topnav button:hover, .topnav button.on { background: var(--surface-2); color: var(--text); }
+  white-space: nowrap; text-decoration: none; }
+.topnav button:hover, .topnav a:hover, .topnav button.on { background: var(--surface-2); color: var(--text); }
 .topnav svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .topnav .nav-ico, .topnav .nav-label { display: none; } /* 메뉴 아이콘과 테마 이름은 모바일 하단 막대에서만 */
 .container { max-width: 1320px; margin: 0 auto; padding: var(--s6) var(--s6) var(--s7); }
@@ -927,8 +927,8 @@ details summary:hover { color: var(--text); }
   .topnav { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; justify-self: stretch; justify-content: space-around; gap: 0;
     padding: 4px var(--s2) calc(4px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--chrome) 92%, transparent);
     backdrop-filter: blur(16px) saturate(1.4); box-shadow: 0 -1px 0 var(--border); border-radius: var(--r-lg) var(--r-lg) 0 0; }
-  .topnav button { flex: 1; flex-direction: column; gap: 2px; min-height: 56px; font-size: var(--fs-caption); padding: 0 var(--s1); color: var(--text-faint); }
-  .topnav button:hover { background: none; }
+  .topnav button, .topnav a { flex: 1; flex-direction: column; gap: 2px; min-height: 56px; font-size: var(--fs-caption); padding: 0 var(--s1); color: var(--text-faint); }
+  .topnav button:hover, .topnav a:hover { background: none; }
   .topnav button.on { background: none; color: var(--text); }
   .topnav .nav-ico, .topnav .icon svg { display: block; width: 22px; height: 22px; }
   .topnav .nav-label { display: inline; }

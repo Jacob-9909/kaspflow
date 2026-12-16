@@ -1,0 +1,14 @@
+# 모의투자 통합 운영
+
+`paper-trading/`은 기존 `Jacob-9909/kaspflow-paper`의 `4916911`에서 가져온 코드다. 이전 변경 이력은 기존 저장소에 남는다. 이후 소스와 테스트의 정본은 kaspflow 저장소다.
+
+기존 kaspflow API(`/market`, `/market/leaders`, `/watchlist`, `/runs`)와 포트 8010은 유지한다. 머니이정표는 이 API와 기존 `https://kaspflow-paper.vercel.app/backtest/` 주소를 계속 사용한다. 모의투자는 기존 SQLite 원장과 환경 파일을 `~/kaspflow-paper`에 유지한다. 일일 작업은 기존 Vercel 주소를 계속 갱신하고, 같은 원장에서 `/paper/`와 `/paper/backtest/`용 정적 스냅샷도 만든다. 일부 내보내기가 실패하면 마지막 정상 스냅샷을 유지한다.
+
+## 운영 전환
+
+1. 이전 저장소 자동 배포를 중단하기 전에 기존 `paper.db`, `backtest.db`, 비교 DB와 환경 파일이 보존돼 있는지 확인한다. DB를 복사하거나 덮어쓰지 않는다.
+2. `~/kaspflow-paper/unified-site`를 ubuntu 사용자가 쓸 수 있게 만든다. `infra/kaspflow-paper-sync.conf`를 `kaspflow-autodeploy.service.d/`에 설치하고 systemd 설정을 갱신한다. 이 설정은 기존 배포 타이머가 성공한 다음에만 모의투자 코드를 동기화한다.
+3. 통합 커밋이 kaspflow에 배포되면 `sync.sh`는 `/health`의 실행 버전을 확인하고, 모의투자 일일 작업이 실행 중이면 다음 타이머까지 기다린다. 새 릴리스의 의존성과 전체 테스트를 확인한 다음 기존 `src` 링크를 교체하고, 기존 원장에서 새 화면을 내보낸다. DB와 환경 파일은 변경하지 않는다.
+4. `/paper/`, `/paper/backtest/`, 기존 Vercel 주소, 시장 API 및 관리실을 확인한다. 이전 저장소의 배포 워크플로는 새 경로가 정상일 때만 끈다. 기존 공개 주소는 계속 갱신한다.
+
+새 코드 배포가 실패하면 원장과 마지막 공개 스냅샷을 유지한다. 이전 릴리스는 `~/kaspflow-paper/.release.*`에 남는다. 되돌릴 때는 일일 작업이 실행 중인지 확인한 뒤 이전 `src` 링크를 복구하고 동기화 drop-in을 제거한다. kaspflow 컨테이너도 이전 이미지로 되돌릴 수 있다. 원장이나 기존 Vercel 프로젝트를 삭제하지 않는다.

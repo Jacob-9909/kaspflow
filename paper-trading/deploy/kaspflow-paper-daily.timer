@@ -1,0 +1,9 @@
+[Unit]
+Description=kaspflow-paper 매일 08:00 KST (미국장 마감과 kaspflow 관심 종목 분석 뒤, 다음 개장 전)
+
+[Timer]
+OnCalendar=*-*-* 08:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

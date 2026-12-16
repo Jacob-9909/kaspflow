@@ -50,4 +50,6 @@ services:
       - backend
     ports:
       - "127.0.0.1:8501:80"
+    volumes:
+      - ${PAPER_SITE_DIR:-/home/ubuntu/kaspflow-paper/unified-site}:/paper-data:ro
     mem_limit: 128m
