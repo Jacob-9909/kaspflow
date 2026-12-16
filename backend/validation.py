@@ -181,9 +181,14 @@ def validate_all(df: pd.DataFrame, rf_d: np.ndarray, fee_bps: float = bt.FEE_BPS
     oos_mask = np.zeros(n, dtype=bool)
     for _, a, b in folds:
         oos_mask[a:b] = True
-    bh_oos = bh["returns"][oos_mask]
     rf_oos = rf_d[oos_mask]
-    bh_oos_metrics = bt.metrics(bh_oos, rf_oos, bh["held"][oos_mask], [], ppy) if folds else None
+    bh_oos_metrics = None
+    if folds:
+        position = pd.Series(0.0, index=dates)
+        position.iloc[folds[0][1] - 1:] = 1.0
+        bh_returns, bh_held = bt.position_returns(df, position, rf_d, fee)
+        bh_oos = bh_returns[oos_mask]
+        bh_oos_metrics = bt.metrics(bh_oos, rf_oos, bh_held[oos_mask], [], ppy)
 
     results = []
     for s in st.STRATEGIES:
@@ -191,31 +196,37 @@ def validate_all(df: pd.DataFrame, rf_d: np.ndarray, fee_bps: float = bt.FEE_BPS
         full = [bt.metrics(v["returns"], rf_d, v["held"], v["trades"], ppy) for v in variants]
         best_i = int(np.argmax([m["sharpe"] for m in full]))
 
-        fold_rows, r_parts, h_parts, trade_rets = [], [], [], []
+        fold_rows = []
+        signal = pd.Series(np.nan if s.kind == "breakout" else 0.0, index=dates)
         for a0, a, b in folds:
             is_sr = [bt.sharpe(v["returns"][a0:a], rf_d[a0:a], ppy) for v in variants]
             k = int(np.argmax(is_sr))
             v = variants[k]
-            r_parts.append(v["returns"][a:b])
-            h_parts.append(v["held"][a:b])
-            in_oos = [t for t in v["trades"] if dates[a] <= t["entry"] < (dates[b] if b < n else dates[-1] + pd.Timedelta(days=1))]
-            trade_rets += [t["ret"] for t in in_oos if not t["open"]]
+            # Position signals are decided before the session they take effect in.
+            shift = 0 if s.kind == "breakout" else 1
+            signal.iloc[a - shift:b - shift] = v["series"].iloc[a - shift:b - shift]
             fold_rows.append({"oos_start": str(dates[a].date()), "oos_end": str(dates[b - 1].date()),
-                              "params": s.grid[k], "is_sharpe": round(is_sr[k], 3),
-                              "oos_sharpe": round(bt.sharpe(v["returns"][a:b], rf_d[a:b], ppy), 3)})
+                              "params": s.grid[k], "is_sharpe": round(is_sr[k], 3)})
         wf = None
         p_val = None
         mc = None
         if folds:
-            r_oos, h_oos = np.concatenate(r_parts), np.concatenate(h_parts)
-            wf_metrics = bt.metrics(r_oos, rf_oos, h_oos, [{"ret": x, "open": False, "days": 0} for x in trade_rets], ppy)
+            if s.kind == "breakout":
+                returns, held, trades = bt.breakout_returns(df, signal, rf_d, fee)
+            else:
+                returns, held = bt.position_returns(df, signal, rf_d, fee)
+                trades = bt.extract_trades(df, held, fee)
+            r_oos, h_oos = returns[oos_mask], held[oos_mask]
+            for row, (_, a, b) in zip(fold_rows, folds):
+                row["oos_sharpe"] = round(bt.sharpe(returns[a:b], rf_d[a:b], ppy), 3)
+            wf_metrics = bt.metrics(r_oos, rf_oos, h_oos, trades, ppy)
             is_mean = float(np.mean([f["is_sharpe"] for f in fold_rows]))
             oos_mean = float(np.mean([f["oos_sharpe"] for f in fold_rows]))
             wf = {"folds": fold_rows, "metrics": wf_metrics,
                   "efficiency": round(oos_mean / is_mean, 3) if is_mean > 0 else None,
                   "equity": bt.equity_curve(r_oos, dates[oos_mask]),
                   "bh_equity": bt.equity_curve(bh_oos, dates[oos_mask])}
-            tr = np.array(trade_rets)
+            tr = np.array([trade["ret"] for trade in trades if not trade["open"]])
             if s.kind == "breakout":
                 base = open_to_open[oos_mask]
                 p_val = random_day_p(tr, base[~np.isnan(base)], rng)

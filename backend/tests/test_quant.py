@@ -3,6 +3,7 @@ import math
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -110,6 +111,25 @@ class TestValidation(unittest.TestCase):
         self.assertGreater(va.psr(r, np.zeros(1500)), 0.95)
         self.assertLess(va.psr(-r, np.zeros(1500)), 0.05)
         self.assertLess(va.expected_max_sr(0.0004, 5), va.expected_max_sr(0.0004, 50))
+
+    def test_walk_forward_charges_entry_when_the_selected_variant_changes(self):
+        df = tiny([100] * 80, [100] * 80, [100] * 80, [100] * 80)
+        grid = ({"long": 0}, {"long": 1})
+        strategy = st.Strategy("switch", "Switch", "trend", "", "", grid, lambda *_: None)
+        early = np.tile([0.005, 0.01, 0.015, 0.01, 0.005], 5)
+
+        def simulate(_strategy, _df, params, _rf, _bps):
+            signal = params["long"]
+            returns = np.concatenate((early, -early, np.zeros(30))) * (1 - 2 * signal)
+            return {"returns": returns, "series": pd.Series(signal, index=df.index), "held": np.full(80, signal),
+                    "trades": [], "levels": {}}
+
+        with patch.object(va, "_folds", return_value=[(0, 25, 50), (25, 50, 80)]), \
+             patch.object(st, "STRATEGIES", [strategy]), patch.object(bt, "run", side_effect=simulate):
+            walk = va.validate_all(df, np.zeros(len(df)))["strategies"][0]["wf"]
+        self.assertEqual([fold["params"] for fold in walk["folds"]], list(grid))
+        self.assertEqual(walk["metrics"]["total_return"], -0.0005)
+        self.assertEqual(walk["metrics"]["trades"], 0)
 
     def test_random_walk_mostly_fails(self):
         df = ohlcv(2600, drift=0.0, seed=11)
