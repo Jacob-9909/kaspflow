@@ -8,6 +8,7 @@
 미국 주식의 매수·관망·매도를 판단하는 검증기입니다. 종목을 고르고 버튼을 누르면 기술적 분석, 통계 검증을 거친 전략 백테스트, 몬테카를로 시뮬레이션, 가치평가, 뉴스 감성, 투자 대가 6인의 체크리스트를 한 번에 돌려 기간별(1개월, 3개월, 1년) 판단을 냅니다.
 
 - 데모: https://bit-kaspflow.duckdns.org (결과 보기는 공개, 실행은 비밀번호 필요)
+- 모의투자: 대시보드의 **모의투자**에서 규칙 기반 판단과 AI 판단의 가상 계좌를 비교합니다. 기존 [모의투자 주소](https://kaspflow-paper.vercel.app/)와 [백테스트 주소](https://kaspflow-paper.vercel.app/backtest/)도 유지합니다.
 
 ```
 Yahoo Finance ─┐                                   ┌─ 기간별 판단 (계량 엔진, 재현 가능)
@@ -46,3 +47,4 @@ docker compose up --build     # http://localhost:8501
 ## 문서
 
 - [아키텍처](docs/architecture.md) · [검증 방법론](docs/methodology.md) · [운영 점검과 보강](docs/hardening.md) · [oracle_vm 런북](infra/vm-setup.md)
+- [모의투자 운영과 전환](paper-trading/docs/integration.md) · [모의투자 상세 가이드](paper-trading/docs/guide.md)

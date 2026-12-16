@@ -1,0 +1,14 @@
+[Unit]
+Description=kaspflow-paper 매일: 정산, 관심 종목 판단, 대시보드 배포
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/kaspflow-paper/src
+EnvironmentFile=/home/ubuntu/kaspflow-paper/.env
+Environment=PATH=/home/ubuntu/.local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/kaspflow-paper/src/deploy/daily.sh
+TimeoutStartSec=90min
+MemoryMax=800M

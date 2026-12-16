@@ -108,6 +108,7 @@ export default function App() {
         <nav className="topnav" aria-label="주 메뉴">
           {nav("home", "분석", <path d="M5 20v-8M12 20V4M19 20v-5" />)}
           {nav("market", "시장", <path d="M3 12h4l3-7 4 14 3-7h4" />)}
+          <a href="/paper/"><svg className="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M5 16V9h3v7M11 16V5h3v11M17 16v-5h3v5" /></svg>모의투자</a>
           {nav("history", "판단 기록", <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>)}
           {nav("method", "검증 방법", <><path d="M12 3.5l7.5 2.8V12c0 4.2-3.2 7.6-7.5 8.5-4.3-.9-7.5-4.3-7.5-8.5V6.3z" /><path d="M8.8 12.2l2.2 2.2 4.2-4.4" /></>)}
           <button onClick={toggleTheme} aria-label={theme === "dark" ? "밝은 테마로" : "어두운 테마로"} className="icon">

@@ -61,8 +61,21 @@ jobs:
         working-directory: dashboard
         run: npm ci && npm run build
 
+  paper-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: "pip"
+          cache-dependency-path: paper-trading/requirements.txt
+      - name: 모의투자 테스트
+        working-directory: paper-trading
+        run: pip install -r requirements.txt && python -m unittest discover -s tests -q
+
   build-and-push:
-    needs: test
+    needs: [test, paper-test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
