@@ -8,7 +8,7 @@
 미국 주식의 매수·관망·매도를 판단하는 검증기입니다. 종목을 고르고 버튼을 누르면 기술적 분석, 통계 검증을 거친 전략 백테스트, 몬테카를로 시뮬레이션, 가치평가, 뉴스 감성, 투자 대가 6인의 체크리스트를 한 번에 돌려 기간별(1개월, 3개월, 1년) 판단을 냅니다.
 
 - 데모: https://bit-kaspflow.duckdns.org (결과 보기는 공개, 실행은 비밀번호 필요)
-- 모의투자: 대시보드의 **모의투자**에서 규칙 기반 판단과 AI 판단의 가상 계좌를 비교합니다. 기존 [모의투자 주소](https://kaspflow-paper.vercel.app/)와 [백테스트 주소](https://kaspflow-paper.vercel.app/backtest/)도 유지합니다.
+- 모의투자: 대시보드의 **모의투자**에서 규칙 기반 판단과 AI 판단의 가상 계좌를 비교합니다. 주소는 https://bit-kaspflow.duckdns.org/paper/ 와 [백테스트](https://bit-kaspflow.duckdns.org/paper/backtest/)입니다. 예전 `kaspflow-paper.vercel.app` 주소는 이곳으로 넘어옵니다.
 
 ```
 Yahoo Finance ─┐                                   ┌─ 기간별 판단 (계량 엔진, 재현 가능)

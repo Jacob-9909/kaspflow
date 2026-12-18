@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish a complete snapshot atomically without changing either ledger.
+# Publish a complete snapshot atomically. Extra arguments go to both exports (daily.sh passes --history).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT=${PAPER_ROOT:-/home/ubuntu/kaspflow-paper}
@@ -10,14 +10,14 @@ mkdir -p "$UNIFIED"
 next=$(mktemp -d "$UNIFIED/.site.XXXXXXXX") || exit 1
 trap 'rm -rf -- "$next"' EXIT
 chmod 755 "$next"
-set --
+extra=("$@")
+compare=()
 if [ -f "$ROOT/comparison-full.db" ] && [ -f "$ROOT/comparison-core.db" ]; then
-  set -- --compare "$ROOT/comparison-full.db" "$ROOT/comparison-core.db"
+  compare=(--compare "$ROOT/comparison-full.db" "$ROOT/comparison-core.db")
 fi
-.venv/bin/python -m paper --db "$ROOT/paper.db" export --out "$next" --base /paper --nav || exit 1
-if [ -f "$ROOT/backtest.db" ]; then
-  .venv/bin/python -m paper --db "$ROOT/backtest.db" export --out "$next/backtest" --base /paper/backtest --nav "$@" || exit 1
-fi
+.venv/bin/python -m paper --db "$ROOT/paper.db" export --out "$next" --base /paper --nav ${extra[@]+"${extra[@]}"} || exit 1
+.venv/bin/python -m paper --db "$ROOT/backtest.db" export --out "$next/backtest" --base /paper/backtest --nav \
+  ${extra[@]+"${extra[@]}"} ${compare[@]+"${compare[@]}"} || exit 1
 ln -sfn "${next##*/}" "$UNIFIED/.current-next" || exit 1
 python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$UNIFIED/.current-next" "$UNIFIED/current" || exit 1
 trap - EXIT

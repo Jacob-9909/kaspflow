@@ -8,6 +8,7 @@
 A buy / hold / sell validator for US stocks. Pick a ticker, press one button, and the backend runs technical analysis, statistically validated strategy backtests, Monte Carlo simulation, valuation, news sentiment and six investor-philosophy checklists, then gives a verdict for each horizon (1 month, 3 months, 1 year).
 
 - Demo: https://bit-kaspflow.duckdns.org (viewing results is public; running an analysis needs a password)
+- Paper trading: https://bit-kaspflow.duckdns.org/paper/ compares rule-based and LLM decisions in two simulated accounts ([guide](paper-trading/docs/guide.md), Korean)
 
 ```
 Yahoo Finance ─┐                                  ┌─ verdict per horizon (deterministic)

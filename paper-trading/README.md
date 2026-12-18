@@ -2,7 +2,7 @@
 
 미국 주식 장 마감 후 LLM 분석팀의 판단과 kaspflow의 기존 판단을 두 모의 계좌에서 비교합니다. 대시보드에서 판단 근거, 체결 내역, 계좌 수익률을 확인할 수 있습니다.
 
-**[모의매매 대시보드](https://kaspflow-paper.vercel.app/)** · [저장된 분석 백테스트](https://kaspflow-paper.vercel.app/backtest/)
+**[모의매매 대시보드](https://bit-kaspflow.duckdns.org/paper/)** · [저장된 분석 백테스트](https://bit-kaspflow.duckdns.org/paper/backtest/)
 
 ## 로컬 데모
 
