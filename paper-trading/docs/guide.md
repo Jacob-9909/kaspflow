@@ -73,7 +73,7 @@ export PAPER_DAILY_TOKENS=50000
 .venv/bin/python -m paper resume
 ```
 
-웹에서 보려면 원장을 정적 HTML로 내보내 Vercel 프로젝트 `kaspflow-paper`에 올린다. 공개 주소는 https://kaspflow-paper.vercel.app 이고 검색 노출은 막혀 있다(`noindex`). 화면은 내보낸 시각의 원장이며 하단에 그 시각이 표시된다. `settle`이나 `decide` 뒤에 다시 내보내고 올려야 갱신된다. 원장 DB와 API 키는 올라가지 않는다. 운영 서버(oracle_vm)에서는 `kaspflow-paper-daily.timer`가 매일 08:00 KST에 `deploy/daily.sh`로 정산, 관심 종목 판단(`decide --watchlist`), 내보내기, 배포를 차례로 실행한다. 서버 배포는 `kaspflow-paper` 프로젝트 전용 토큰으로 Vercel REST API를 호출한다(`deploy/publish.py`). 토큰은 `deploy/set-vercel-token.sh`로 저장한다.
+웹 화면은 원장을 정적 HTML로 내보낸 것이다. 공개 주소는 https://bit-kaspflow.duckdns.org/paper/ 이고 kaspflow 대시보드 컨테이너(nginx)가 서빙하며 검색 노출은 막혀 있다(`noindex`). 화면은 내보낸 시각의 원장이며 하단에 그 시각이 표시된다. `settle`이나 `decide` 뒤에 다시 내보내야 갱신된다. 원장 DB와 API 키는 공개 폴더에 들어가지 않는다. 운영 서버(oracle_vm)에서는 `kaspflow-paper-daily.timer`가 매일 08:00 KST에 `deploy/daily.sh`로 정산, 관심 종목 판단(`decide --watchlist`), 내보내기(`deploy/export-unified.sh --history`)를 차례로 실행한다. 예전 주소 https://kaspflow-paper.vercel.app 은 2026-12-18부터 같은 경로의 새 주소로 넘겨주기만 한다.
 
 운영 작업의 `export --history`는 종목별 첫 판단 이전 최대 60거래일의 Yahoo Finance 종가를 받아 차트에 연결한다. 차트 점선이 첫 판단일이다. 이전 종가는 화면용으로 따로 저장하고 모의 체결·채점에는 사용하지 않는다. 역할별 판단 근거에는 짧은 요약과 대표 지표를 먼저 표시한다. 원문과 철회 조건은 상세에서 펼칠 수 있다.
 
@@ -83,11 +83,10 @@ export PAPER_DAILY_TOKENS=50000
 
 운영 일일 작업은 마지막으로 마감한 미국 정규장을 처리 대상으로 기록한다. 완료, 재사용, 분석 누락, 실패, 대기를 구분한다. 해당 거래일의 분석이 없으면 종목의 이전 판단을 새로 기록하지 않는다. 상세 화면은 신호가 바뀐 날의 이전·새 근거와 공통 지표 변화를 비교한다. 이전 철회 조건은 검토용 문장으로 표시한다.
 
-통합 후 kaspflow 저장소의 CI가 PR과 `main` 푸시에서 모의투자 테스트를 실행한다. 운영 전환과 동기화 방식은 [통합 운영 가이드](integration.md)를 따른다. 서버의 DB와 `.env`는 `src` 밖에 둔다. 기존 Vercel 주소는 계속 갱신한다.
+통합 후 kaspflow 저장소의 CI가 PR과 `main` 푸시에서 모의투자 테스트를 실행한다. 운영 전환과 동기화 방식은 [통합 운영 가이드](integration.md)를 따른다. 서버의 DB와 `.env`는 `src` 밖에 둔다.
 
 ```sh
 .venv/bin/python -m paper export            # site/index.html, 종목별 site/MSFT.html
-vercel deploy site --prod --yes --project kaspflow-paper
 ```
 
 ### 저장된 분석 재생 백테스트

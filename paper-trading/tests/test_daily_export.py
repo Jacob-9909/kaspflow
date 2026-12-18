@@ -9,24 +9,34 @@ from pathlib import Path
 
 
 class DailyExportTests(unittest.TestCase):
-    def test_missing_backtest_never_publishes_incomplete_legacy_site(self):
+    def test_daily_exports_with_history_and_never_publishes_elsewhere(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "source"
             (source / "deploy").mkdir(parents=True)
             (source / ".venv/bin").mkdir(parents=True)
-            for name in ("daily.sh", "locked.py"):
+            for name in ("daily.sh", "export-unified.sh", "locked.py"):
                 shutil.copy(Path(__file__).resolve().parents[1] / "deploy" / name, source / "deploy")
             python = source / ".venv/bin/python"
-            python.write_text('#!/bin/bash\necho "$*" >> "$PAPER_ROOT/calls"\n')
+            python.write_text('''#!/bin/bash
+echo "$*" >> "$PAPER_ROOT/calls"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --out ]; then mkdir -p "$2"; echo ok > "$2/index.html"; break; fi
+  shift
+done
+''')
             python.chmod(0o755)
-            (root / "site/backtest").mkdir(parents=True)
-            (root / "site/backtest/index.html").write_text("old")
+            (root / "paper.db").touch()
+            (root / "backtest.db").touch()
             env = {**os.environ, "PAPER_ROOT": str(root), "VERCEL_TOKEN": "unused"}
             result = subprocess.run(["bash", str(source / "deploy/daily.sh")], env=env, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual((root / "site/backtest/index.html").read_text(), "old")
-            self.assertNotIn("publish.py", (root / "calls").read_text())
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            exports = [line for line in (root / "calls").read_text().splitlines() if " export " in f" {line} "]
+            self.assertEqual(len(exports), 2)
+            self.assertTrue(all("--history" in line for line in exports))
+            self.assertTrue((root / "unified-site/current/backtest/index.html").is_file())
+            self.assertFalse((root / "site").exists())
+            self.assertFalse((source / "deploy/publish.py").exists())
 
     def test_missing_backtest_ledger_keeps_existing_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
