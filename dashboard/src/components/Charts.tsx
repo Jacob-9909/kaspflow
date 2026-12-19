@@ -26,14 +26,20 @@ function baseOptions() {
 
 export interface PriceLevel { price: number; label: string; tone: "up" | "down" | "accent" }
 
-export function PriceChart({ candles, sma50, sma200, markers, levels, theme, height = 380 }: {
-  candles: Candle[]; sma50?: Point[]; sma200?: Point[]; markers?: Marker[]; levels?: PriceLevel[]; theme: string; height?: number;
+export function PriceChart({ candles, sma50, sma200, markers, levels, theme, tradeLabels, intraday, height = 380 }: {
+  candles: Candle[]; sma50?: Point[]; sma200?: Point[]; markers?: Marker[]; levels?: PriceLevel[]; theme: string; tradeLabels?: boolean; intraday?: boolean; height?: number;
 }) {
   const el = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!el.current || candles.length === 0) return;
     const up = css("--up"), down = css("--down");
     const chart = createChart(el.current, baseOptions());
+    if (intraday) {
+      const ny = new Intl.DateTimeFormat("ko-KR", {timeZone:"America/New_York", hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
+      const timeLabel = (time: Time) => ny.format(new Date(Number(time)*1000));
+      chart.applyOptions({timeScale: {timeVisible: true, secondsVisible: false, tickMarkFormatter: timeLabel},
+        localization: {timeFormatter: timeLabel}});
+    }
     const series = chart.addSeries(CandlestickSeries, { upColor: up, downColor: down, borderUpColor: up, borderDownColor: down,
       wickUpColor: up, wickDownColor: down });
     series.setData(candles.map(([t, o, h, l, c]) => ({ time: t as UTCTimestamp, open: o, high: h, low: l, close: c })));
@@ -50,8 +56,8 @@ export function PriceChart({ candles, sma50, sma200, markers, levels, theme, hei
     const times = new Set(candles.map((c) => c[0]));
     const mk: SeriesMarker<Time>[] = (markers ?? []).filter((m) => times.has(m.time)).sort((a, b) => a.time - b.time).map((m) =>
       m.side === "buy"
-        ? { time: m.time as UTCTimestamp, position: "belowBar", shape: "arrowUp", color: up }
-        : { time: m.time as UTCTimestamp, position: "aboveBar", shape: "arrowDown", color: down, text: m.ret === undefined ? "매도" : pct(m.ret, 1) });
+        ? { time: m.time as UTCTimestamp, position: "belowBar", shape: "arrowUp", color: up, text: tradeLabels ? "매수" : undefined }
+        : { time: m.time as UTCTimestamp, position: "aboveBar", shape: "arrowDown", color: down, text: m.ret === undefined ? "매도" : (tradeLabels ? "매도 " : "") + pct(m.ret, 1) });
     createSeriesMarkers(series, mk);   // lightweight-charts 5: 표시는 시리즈 메서드가 아니라 플러그인으로 붙인다
     for (const lv of levels ?? []) {
       series.createPriceLine({ price: lv.price, color: css(lv.tone === "accent" ? "--accent" : `--${lv.tone}`), lineWidth: 1,
@@ -59,7 +65,7 @@ export function PriceChart({ candles, sma50, sma200, markers, levels, theme, hei
     }
     chart.timeScale().fitContent();
     return () => chart.remove();
-  }, [candles, sma50, sma200, markers, levels, theme]);
+  }, [candles, sma50, sma200, markers, levels, theme, tradeLabels, intraday]);
   return <div ref={el} className="chart" style={{ height }} role="img" aria-label="가격 캔들 차트" />;
 }
 

@@ -938,3 +938,34 @@ details summary:hover { color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* 전략 검증 · 거래 복기 */
+.trade-review { margin-block: var(--s7); padding-top: var(--s5); border-top: 1px solid var(--border); }
+.review-totals, .review-grid { display: grid; gap: var(--s5); margin: var(--s4) 0; }
+.review-totals { grid-template-columns: repeat(4,minmax(0,1fr)); color: var(--text-muted); font-size: var(--fs-label); }
+.review-totals strong { display: block; font-size: var(--fs-stat); overflow-wrap: anywhere; }
+.review-grid { grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr); }
+.review-grid > div { min-width: 0; }
+.review-grid .kv { margin-top: var(--s4); }
+.review-controls, .review-coach form { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin-bottom: var(--s3); }
+.review-controls select, .review-coach input { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-sm); font: inherit; min-height: var(--h-sm); padding: var(--s2); }
+.review-coach input { width: 9em; }
+.review-list { max-height: 230px; overflow-y: auto; margin-block: var(--s3); }
+.review-list button { width: 100%; display: grid; align-items: center; grid-template-columns: 13em 1fr 8em 6em; gap: var(--s2); padding: var(--s3); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; text-align: right; background: transparent; border: 0; border-bottom: 1px solid var(--border); color: var(--text); cursor: pointer; }
+.review-list button > :first-child { text-align: left; }
+.review-list button:hover { background: var(--surface-2); }
+.review-list button[aria-pressed=true] { background: var(--accent-weak); box-shadow: inset 3px 0 var(--accent); }
+.review-bar { background: var(--surface-3); }
+.review-bar i { display: block; height: 6px; background: currentColor; }
+.review-regime p { font-size: var(--fs-sm); margin: var(--s1) 0; }
+.review-coach { margin-top: var(--s5); border-top: 1px solid var(--border); padding-top: var(--s4); }
+@media (max-width: 860px) {
+  .review-grid { grid-template-columns: minmax(0,1fr); }
+  .review-totals { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 580px) {
+  .review-list button { grid-template-columns: 1fr auto; padding: var(--s2); font-size: var(--fs-label); }
+  .review-bar { grid-row: 2; }
+  .review-controls label { width: 100%; }
+  .review-controls select { max-width: 85%; }
+}

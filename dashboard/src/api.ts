@@ -30,6 +30,22 @@ export interface Metrics {
 
 export interface Marker { time: number; side: "buy" | "sell"; price: number; ret?: number }
 
+export interface ReviewTrade {
+  entry: string; exit: string; entry_px: number; exit_px: number; open: boolean; days: number;
+  profit: number; ret: number; peak: number; giveback: number; regime: string; delay: number | null;
+  after: (number | null)[];
+}
+
+export interface Review {
+  capital: number; fee: number; candles: Candle[]; trades: ReviewTrade[]; profit: number; interest: number;
+}
+
+type TrialMetrics = Pick<Metrics, "total_return" | "max_drawdown" | "trades">;
+export interface Coach {
+  ai: boolean; label: string; reason: string; count: number; through: string;
+  checks: { symbol: string; start: string; end: string; base: TrialMetrics; trial: TrialMetrics }[];
+}
+
 export interface StrategyResult {
   key: string; label: string; family: "trend" | "reversion" | "day"; origin: string; rule: string; variants: number;
   best_full: { params: Record<string, number>; metrics: Metrics };
@@ -167,7 +183,7 @@ export type StreamEvent =
 
 const TIMEOUT_MS = 30_000;   // 응답 없는 요청을 끝없이 기다리지 않는다 (불러오는 중 표시가 계속 도는 것보다 다시 시도가 낫다)
 
-async function getJSON<T>(path: string, init?: RequestInit): Promise<T> {
+export async function getJSON<T>(path: string, init?: RequestInit): Promise<T> {
   let r: Response;
   try {
     r = await fetch(`/api${path}`, { credentials: "same-origin", signal: AbortSignal.timeout(TIMEOUT_MS), ...init });
@@ -199,6 +215,10 @@ export const api = {
   market: () => getJSON<MarketOverview>("/market"),
   watchOverview: () => getJSON<{ items: WatchOverviewItem[] }>("/watchlist/overview"),
   run: (id: string) => getJSON<Result>(`/runs/${encodeURIComponent(id)}`),
+  review: (id: string, key: string) => getJSON<Review>(`/runs/${encodeURIComponent(id)}/review/${encodeURIComponent(key)}`),
+  coach: (id: string, key: string, symbol: string) =>
+    getJSON<Coach>(`/runs/${encodeURIComponent(id)}/review/${encodeURIComponent(key)}?symbol=${encodeURIComponent(symbol)}`,
+      { method: "POST", signal: AbortSignal.timeout(45_000) }),
   watchlist: () => getJSON<WatchResponse>("/watchlist"),
   watchAdd: (symbol: string, horizon: Horizon) => getJSON<{ ok: boolean }>("/watchlist", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol, horizon }) }),

@@ -32,12 +32,16 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 from starlette.datastructures import MutableHeaders
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+import desk_ledger
+import research
+import scanner
 import engine_backtest
 import overview
+import review
 import market
 import pipeline
 import tuning
@@ -97,6 +101,7 @@ async def lifespan(_: FastAPI):
         await asyncio.to_thread(S.db.init_schema)
     except Exception as exc:  # noqa: BLE001 - DB 가 늦게 뜨면 /health 가 degraded 로 알린다
         log.error("schema init failed: %r", exc)
+    await asyncio.to_thread(_init_desk, S.db)
     S.llm = NimLLM.from_env(cache=S.db)
     try:
         last = await asyncio.to_thread(S.db.weights_history, 1)
@@ -105,12 +110,17 @@ async def lifespan(_: FastAPI):
         log.warning("weights load failed: %r", exc)
     S.ops = {"started_at": datetime.now(timezone.utc).isoformat()}
     log.info("kaspflow up: version=%s llm=%s model=%s weights=%s", VERSION, S.llm.enabled, S.llm.model, (S.weights or {}).get("version"))
+    workers = []
     if os.environ.get("AUTORUN", "1") != "0":
         S.autorun = asyncio.create_task(_autorun_loop())
-    yield
-    if S.autorun:
-        S.autorun.cancel()
-    S.db.close()
+        workers = [S.autorun, asyncio.create_task(scanner.loop()), asyncio.create_task(desk_ledger.loop())]
+    try:
+        yield
+    finally:
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        S.db.close()
 
 
 VERSION = (os.environ.get("GIT_SHA") or "dev")[:7]   # 이미지를 만든 커밋 (publish-images.yml 이 넣는다)
@@ -139,6 +149,8 @@ class SecurityHeaders:
                 headers = MutableHeaders(scope=message)
                 for k, v in SECURITY_HEADERS.items():
                     headers.setdefault(k, v)
+                if scope["path"].startswith("/desk/"):
+                    headers["Cache-Control"] = "private, no-store"
                 if scope.get("scheme") == "https":   # uvicorn --proxy-headers 가 X-Forwarded-Proto 로 맞춰 준다
                     headers.setdefault("Strict-Transport-Security", "max-age=31536000")
             await send(message)
@@ -322,7 +334,7 @@ async def _job(symbol: str, horizon: str, position: dict | None, queue: asyncio.
                     run_id = str(uuid.uuid4())
                     if not await _save(run_id, ev["data"]):   # 저장 실패해도 결과는 보여 준다
                         run_id = None
-                    ev = {"type": "done", "run_id": run_id, "data": ev["data"]}
+                    ev = {"type": "done", "run_id": run_id, "data": _public_result(ev["data"])}
                 await queue.put(ev)
         except LookupError as exc:
             await queue.put({"type": "error", "message": str(exc)})
@@ -510,6 +522,24 @@ def _guard(request: Request) -> None:
         raise HTTPException(403, "다른 사이트에서 온 요청은 받지 않습니다")
 
 
+def _init_desk(db):
+    with db.pool.connection() as conn, conn.transaction():
+        for module in (research, desk_ledger, scanner):
+            conn.execute(module.SCHEMA)
+
+
+research.configure(lambda: S.db)
+desk_ledger.configure(lambda: S.db)
+scanner.configure(lambda: S.db, desk_ledger.symbols, research.evaluate)
+for module in (research, desk_ledger, scanner):
+    app.include_router(module.router, prefix="/desk", dependencies=[Depends(_guard)])
+
+
+@app.get("/desk/holdings", dependencies=[Depends(_guard)])
+def desk_holdings():
+    return desk_ledger.positions(S.db)
+
+
 class Watch(BaseModel):
     symbol: str
     horizon: str = "mid"
@@ -612,8 +642,11 @@ async def runs(symbol: str | None = Query(None, max_length=16), limit: int = Que
     return {"runs": out, "stats": stats}
 
 
-@app.get("/runs/{run_id}")
-async def run_detail(run_id: str):
+def _public_result(data):
+    return {k: v for k, v in data.items() if k != "replay"}
+
+
+async def _saved_run(run_id: str):
     try:
         uuid.UUID(run_id)
     except ValueError as exc:
@@ -622,3 +655,68 @@ async def run_detail(run_id: str):
     if not r:
         raise HTTPException(404, "기록이 없습니다")
     return r
+
+
+@app.get("/runs/{run_id}")
+async def run_detail(run_id: str):
+    return _public_result(await _saved_run(run_id))
+
+
+@app.get("/runs/{run_id}/review/{key}")
+async def trade_review(run_id: str, key: str, request: Request):
+    _throttle(request)
+    data = await _saved_run(run_id)
+    try:
+        return await asyncio.to_thread(review.report, data, key)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/runs/{run_id}/review/{key}")
+async def review_coach(run_id: str, key: str, request: Request, symbol: str):
+    _guard(request)
+    _throttle(request)
+    data = await _saved_run(run_id)
+    try:
+        other = market.clean_symbol(symbol)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if other == data["symbol"]:
+        raise HTTPException(400, "다른 비교 종목을 입력하세요.")
+    async with S.sem:
+        try:
+            prices = await asyncio.wait_for(asyncio.to_thread(
+                market._cached, _store(), f"yf:prices:{other}", market.TTL["prices"],
+                lambda: market._history(other, "10y")), 8)
+        except Exception as exc:
+            log.warning("review comparison unavailable: %s", type(exc).__name__)
+            prices = None
+        try:
+            return await review.coach(data, key, S.llm, other, market.frame(prices) if prices else None)
+        except LookupError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+
+class PushSettings(BaseModel):
+    enabled: bool
+
+
+@app.get("/desk/push", dependencies=[Depends(_guard)])
+def push_status():
+    if os.environ.get("NTFY_URL"):
+        return {"managed": True, "enabled": True}
+    with S.db.pool.connection() as conn:
+        row = conn.execute("SELECT topic, enabled FROM stock.desk_push WHERE id").fetchone()
+    return {"managed": False, "enabled": bool(row and row[1]), "topic": row[0] if row and row[1] else None}
+
+
+@app.post("/desk/push", dependencies=[Depends(_guard)])
+def configure_push(body: PushSettings):
+    if os.environ.get("NTFY_URL"):
+        raise HTTPException(409, "서버에서 관리하는 알림 채널입니다.")
+    with S.db.pool.connection() as conn:
+        conn.execute("""INSERT INTO stock.desk_push (topic, enabled) VALUES (%s, %s)
+            ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled,
+            topic = CASE WHEN stock.desk_push.enabled THEN stock.desk_push.topic ELSE EXCLUDED.topic END""",
+                     ("kf-" + secrets.token_hex(24), body.enabled))
+    return push_status()

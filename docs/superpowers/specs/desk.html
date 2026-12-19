@@ -1,0 +1,1073 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kaspflow · 트레이딩 데스크 시안</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10151c;
+      --line: #2b343f;
+      --ink: #edf1f6;
+      --muted: #a0adbd;
+      --up: #ff8084;
+      --down: #70b5ff;
+      --accent: #edd080;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        14px/1.55 Pretendard,
+        "Apple SD Gothic Neo",
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    header,
+    .row,
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    header {
+      padding: 14px 24px;
+      background: #191f28;
+      color: var(--ink);
+      border-bottom: 1px solid var(--line);
+    }
+    strong {
+      font-size: 21px;
+      letter-spacing: -0.04em;
+    }
+    header strong:before {
+      content: "";
+      display: inline-block;
+      width: 6px;
+      height: 18px;
+      background: var(--accent);
+      transform: skew(-22deg);
+      margin-right: 14px;
+      box-shadow: 8px 0 #9b874e;
+    }
+    .end {
+      margin-left: auto;
+    }
+    small,
+    th,
+    .muted {
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 400;
+    }
+    .gold {
+      color: var(--accent);
+    }
+    .up {
+      color: var(--up);
+    }
+    .down {
+      color: var(--down);
+    }
+    main {
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr) 288px;
+      max-width: 1800px;
+      margin: auto;
+    }
+    section,
+    aside,
+    article {
+      min-width: 0;
+      padding: 20px;
+      border-bottom: 1px solid var(--line);
+    }
+    aside {
+      border-right: 1px solid var(--line);
+      padding: 20px 0;
+    }
+    article {
+      border-left: 1px solid var(--line);
+    }
+    h2 {
+      font-size: 16px;
+      margin: 0 0 16px;
+    }
+    aside h2,
+    aside nav {
+      padding: 0 16px;
+    }
+    button,
+    select {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      background: transparent;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 6px 10px;
+    }
+    select,
+    option {
+      background: #19212c;
+    }
+    button:hover,
+    button[aria-pressed="true"] {
+      background: #293544;
+      color: white;
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    nav {
+      gap: 4px;
+    }
+    nav button {
+      border-color: transparent;
+      font-size: 13px;
+    }
+    #stocks button {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1fr 70px 64px;
+      align-items: center;
+      text-align: right;
+      padding: 12px 14px;
+      border: 0;
+      border-radius: 0;
+      border-bottom: 1px solid var(--line);
+    }
+    #stocks button[aria-pressed="true"] {
+      box-shadow: inset 3px 0 var(--accent);
+    }
+    #stocks span:first-child {
+      text-align: left;
+    }
+    #stocks small {
+      display: block;
+      font-size: 12px;
+    }
+    #stocks {
+      margin-top: 12px;
+    }
+    #price {
+      font-size: 28px;
+    }
+    #quote {
+      gap: 10px;
+    }
+    #chart {
+      width: 100%;
+      height: clamp(320px, 47vh, 540px);
+      display: block;
+      touch-action: pan-y;
+    }
+    #readout {
+      min-height: 24px;
+      font:
+        12px/1.8 ui-monospace,
+        monospace;
+      margin: 12px 0 0;
+    }
+    #legend {
+      margin-top: 12px;
+      font-size: 13px;
+    }
+    details {
+      margin-top: 12px;
+    }
+    summary {
+      cursor: pointer;
+      color: var(--muted);
+    }
+    .scroll {
+      max-height: 235px;
+      overflow: auto;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      white-space: nowrap;
+    }
+    th,
+    td {
+      padding: 9px 12px;
+      text-align: right;
+      border-bottom: 1px solid var(--line);
+    }
+    th:first-child,
+    td:first-child {
+      text-align: left;
+    }
+    #status {
+      font-size: 22px;
+      margin: 10px 0 4px;
+    }
+    p {
+      margin: 8px 0 16px;
+    }
+    dl {
+      margin: 0 0 16px;
+    }
+    dl div {
+      display: flex;
+      justify-content: space-between;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    dt {
+      color: var(--muted);
+    }
+    dd {
+      margin: 0;
+    }
+    #results {
+      grid-column: 1/-1;
+    }
+    #results h2 {
+      margin: 0;
+    }
+    #results table {
+      margin: 10px 0;
+    }
+    #results td {
+      font-size: 16px;
+    }
+
+    #review {
+      border-top: 1px solid var(--line);
+      padding-top: 12px;
+    }
+    #review select {
+      max-width: 100%;
+    }
+    #review p {
+      margin: 6px 0;
+      font-size: 13px;
+    }
+    #review .row {
+      gap: 8px;
+    }
+    #tradePnl {
+      font-size: 18px;
+    }
+    #trades {
+      display: flex;
+      gap: 6px;
+      overflow: auto;
+      padding: 8px 0;
+    }
+    #trades button {
+      min-width: 108px;
+      flex: 1;
+      text-align: left;
+      padding: 8px 10px;
+    }
+    #trades button[aria-pressed="true"] {
+      border-color: var(--accent);
+    }
+    #trades b {
+      display: block;
+      font-size: 16px;
+    }
+    #trades i {
+      display: block;
+      height: 3px;
+      background: currentColor;
+      margin-top: 6px;
+    }
+    #testExit {
+      accent-color: var(--accent);
+      width: 16px;
+      height: 16px;
+      vertical-align: middle;
+    }
+    #insight {
+      margin: 8px 0;
+    }
+    #chart {
+      cursor: crosshair;
+    }
+    @media (max-width: 1080px) {
+      main {
+        grid-template-columns: 220px minmax(0, 1fr);
+      }
+      article {
+        grid-column: 1/-1;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 24px;
+      }
+    }
+    @media (max-width: 720px) {
+      main,
+      article {
+        display: block;
+      }
+      section,
+      article,
+      header {
+        padding: 14px;
+      }
+      aside {
+        padding: 12px 0;
+      }
+      aside h2 {
+        display: none;
+      }
+      #stocks {
+        display: flex;
+        overflow: auto;
+      }
+      #stocks button {
+        min-width: 115px;
+        display: block;
+        text-align: left;
+        padding: 8px 14px;
+      }
+      #stocks span {
+        display: block;
+      }
+      #stocks small {
+        font-size: 11px;
+      }
+      .row,
+      header {
+        gap: 8px;
+      }
+      header .end {
+        width: 100%;
+        margin: 0;
+      }
+      #quote nav {
+        width: 100%;
+      }
+      #readout {
+        min-height: 44px;
+      }
+      #price {
+        font-size: 23px;
+      }
+      article {
+        border: 0;
+      }
+    }
+  </style>
+  <header>
+    <strong>Kaspflow</strong> 트레이딩 데스크
+    <small class="end gold">설계 시안 · 합성 시세와 가상 보유량 · USD</small>
+  </header>
+  <main>
+    <aside>
+      <h2>종목 모니터</h2>
+      <nav id="filters" aria-label="종목 분류">
+        <button aria-pressed="true">전체</button><button>보유</button
+        ><button>관심</button><button>발굴</button>
+      </nav>
+      <div id="stocks"></div>
+    </aside>
+    <section>
+      <div class="row" id="quote">
+        <strong id="symbol"></strong><span id="price"></span><b id="change"></b>
+        <nav id="ranges" class="end" aria-label="일봉 표시 수">
+          <button>20봉</button><button aria-pressed="true">60봉</button
+          ><button>120봉</button>
+        </nav>
+      </div>
+      <div class="row" id="legend">
+        <span class="gold" id="average"></span
+        ><span class="muted">일봉 · 거래량</span><span class="up">▲ 매수</span
+        ><span class="down">▼ 매도</span><small class="end">← → 봉 탐색</small>
+      </div>
+      <div id="readout" aria-live="polite"></div>
+      <canvas
+        id="chart"
+        tabindex="0"
+        role="group"
+        aria-label="가상 일봉과 거래량. 방향키로 이동하고 아래 거래 복기에서 매매 구간 선택"
+        aria-describedby="readout"
+      ></canvas>
+      <div id="review">
+        <div class="row">
+          <label>거래 복기　<select id="pick"></select></label
+          ><b id="tradePnl" aria-live="polite"></b>
+        </div>
+        <button id="outside" hidden>선택한 거래 전체 보기</button>
+        <p id="fills"></p>
+        <p id="signals" class="muted"></p>
+        <p id="excursion" class="muted"></p>
+      </div>
+      <details>
+        <summary>일별 가격표</summary>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>거래일</th>
+                <th>시가</th>
+                <th>고가</th>
+                <th>저가</th>
+                <th>종가</th>
+                <th>거래량</th>
+              </tr>
+            </thead>
+            <tbody id="prices"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+    <article>
+      <div>
+        <h2>매매 조건</h2>
+        <label
+          >종가 기준선　<select id="period">
+            <option value="10">10일선</option>
+            <option value="20" selected>20일선</option>
+            <option value="50">50일선</option>
+          </select></label
+        >
+        <h3 id="status" aria-live="polite"></h3>
+        <p id="reason" class="muted"></p>
+        <dl id="levels"></dl>
+      </div>
+      <div>
+        <h2>보유 내역</h2>
+        <dl id="position"></dl>
+        <p id="note" class="muted"></p>
+        <details>
+          <summary>계산 규칙</summary>
+          <p>
+            종가가 이동평균을 넘으면 보유, 이하면 현금으로 전환합니다. 다음 봉
+            시가에 편도 10bp 비용을 적용합니다. 장기 보유분은 신호에서
+            제외합니다.
+          </p>
+        </details>
+      </div>
+    </article>
+    <section id="results">
+      <div class="row">
+        <h2 id="report"></h2>
+        <small
+          >최근 120거래일 · 시작 $10,000 · 소수 단위 전액 투자 · 현금 이자
+          0%</small
+        >
+      </div>
+      <div id="trades" aria-label="거래별 손익"></div>
+      <div id="totals" class="row"></div>
+      <p id="insight"></p>
+      <label
+        ><input type="checkbox" id="testExit" /> 종가가 이틀 연속 기준선 이하일
+        때 매도하는 경우와 비교</label
+      >
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>운용 방식</th>
+              <th>순손익</th>
+              <th>누적 수익률</th>
+              <th>최대 낙폭</th>
+              <th>매수 횟수</th>
+              <th>매도 횟수</th>
+              <th>기말 상태</th>
+            </tr>
+          </thead>
+          <tbody id="summary"></tbody>
+        </table>
+      </div>
+      <small
+        >차트와 복기 내역은 기본 전략 기준입니다. 같은 표본에서 바꾼 조건은 새
+        기간에 다시 검증해야 합니다. 기말 보유분은 마지막 종가로
+        평가합니다.</small
+      >
+      <details>
+        <summary>전략 체결 기록</summary>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>신호일</th>
+                <th>체결일</th>
+                <th>구분</th>
+                <th>시가</th>
+                <th>비용 포함 단가</th>
+              </tr>
+            </thead>
+            <tbody id="history"></tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const money = (value) => value.toFixed(2);
+    const pct = (value) =>
+      (value > 0 ? "+" : "") + (value * 100).toFixed(2) + "%";
+    const tone = (value) => (value > 0 ? "up" : value < 0 ? "down" : "");
+    const day = (index) => (index === 179 ? "D" : "D−" + (179 - index));
+    function series(start, seed) {
+      function random() {
+        seed = (seed * 16807) % 2147483647;
+        return seed / 2147483647;
+      }
+      let close = start;
+      return Array.from({ length: 180 }, (_, index) => {
+        const open = close * (0.994 + random() * 0.012);
+        close = open * (0.978 + random() * 0.046 + Math.sin(index / 8) * 0.004);
+        return {
+          open,
+          close,
+          high: Math.max(open, close) * (1 + random() * 0.013),
+          low: Math.min(open, close) * (1 - random() * 0.013),
+          volume: Math.round(1e6 + random() * 7e6),
+        };
+      });
+    }
+    const stocks = [
+      ["NVDA", "엔비디아", 145, 12, 6],
+      ["PLTR", "팔란티어", 84, 8, 4],
+      ["MSFT", "마이크로소프트", 380, 5, 0],
+      ["AMD", "AMD", 128, 0, 0],
+      ["GOOGL", "알파벳", 210, 0, 0],
+      ["AVGO", "브로드컴", 255, 0, 0],
+      ["AMZN", "아마존", 195, 0, 0],
+      ["META", "메타", 530, 0, 0],
+    ].map(([ticker, name, start, core, active], i) => {
+      const bars = series(start, 327 + i * 43);
+      return {
+        ticker,
+        name,
+        core,
+        active,
+        bars,
+        group: core ? "보유" : i < 6 ? "관심" : "발굴",
+        change: bars[179].close / bars[178].close - 1,
+      };
+    });
+    let selected = stocks[0],
+      count = 60,
+      cursor = 179,
+      period = 20;
+    const chart = byId("chart");
+    function average(index, stock = selected) {
+      return (
+        stock.bars
+          .slice(index - period + 1, index + 1)
+          .reduce((sum, bar) => sum + bar.close, 0) / period
+      );
+    }
+    function holding(index) {
+      return selected.bars[index].close > average(index);
+    }
+    const initial = 10000;
+    const dollars = (value) =>
+      (value < 0 ? "−" : value > 0 ? "+" : "") +
+      "$" +
+      Math.abs(value).toFixed(2);
+    let rounds = [],
+      focusTrade = null;
+    function simulate(passive, wait = false) {
+      let cash = initial,
+        units = 0,
+        peak = initial,
+        drawdown = 0,
+        equity = initial;
+      const trades = [],
+        pairs = [];
+      for (let i = 60; i < 180; i++) {
+        const bar = selected.bars[i];
+        const buy =
+          passive || holding(i - 1) || (wait && units > 0 && holding(i - 2));
+        if (buy !== units > 0) {
+          const fill = bar.open * (buy ? 1.001 : 0.999);
+          trades.push([
+            day(i - 1),
+            day(i),
+            buy ? "매수" : "매도",
+            money(bar.open),
+            money(fill),
+          ]);
+          if (buy) {
+            units = cash / fill;
+            pairs.push({ entry: i, cost: cash, units, entryPrice: fill });
+            cash = 0;
+          } else {
+            cash = units * fill;
+            Object.assign(pairs.at(-1), {
+              exit: i,
+              exitPrice: fill,
+              profit: cash - pairs.at(-1).cost,
+            });
+            units = 0;
+          }
+        }
+        equity = cash + units * bar.close;
+        peak = Math.max(peak, equity);
+        drawdown = Math.min(drawdown, equity / peak - 1);
+      }
+      if (units) pairs.at(-1).profit = equity - pairs.at(-1).cost;
+      const buys = pairs.length;
+      return {
+        trades,
+        pairs,
+        equity,
+        drawdown,
+        row: [
+          passive
+            ? "단순 보유"
+            : period + "일선 · " + (wait ? "이틀 확인" : "기본"),
+          dollars(equity - initial),
+          pct(equity / initial - 1),
+          pct(drawdown),
+          buys,
+          trades.length - buys,
+          units ? "보유" : "현금",
+        ],
+      };
+    }
+    function table(rows) {
+      return rows
+        .map(
+          (row) =>
+            "<tr>" +
+            row.map((cell) => "<td>" + cell + "</td>").join("") +
+            "</tr>",
+        )
+        .join("");
+    }
+    function list(rows) {
+      return rows
+        .map(
+          ([key, value]) =>
+            "<div><dt>" + key + "</dt><dd>" + value + "</dd></div>",
+        )
+        .join("");
+    }
+    function refresh() {
+      const { ticker, name, core, active, bars, change } = selected;
+      cursor = 179;
+      byId("symbol").textContent = ticker + " · " + name;
+      byId("price").textContent = money(bars[179].close);
+      byId("change").textContent = pct(change);
+      byId("change").className = tone(change);
+      byId("average").textContent =
+        period + "일 이동평균  " + money(average(179));
+      const target = holding(179);
+      byId("status").textContent = target
+        ? active
+          ? "보유 조건 충족"
+          : "진입 검토"
+        : active
+          ? "청산 검토"
+          : "진입 대기";
+      byId("reason").textContent =
+        "종가가 " +
+        period +
+        "일선 " +
+        (target ? "위" : "이하") +
+        "에 있습니다.";
+      byId("levels").innerHTML = list([
+        ["기준 가격", money(average(179))],
+        ["기준선 대비", pct(bars[179].close / average(179) - 1)],
+        ["직전 거래일", holding(178) ? "보유 조건" : "현금 조건"],
+      ]);
+      byId("position").innerHTML = list([
+        ["장기 보유", core + "주"],
+        ["전략 매매", active + "주"],
+      ]);
+      byId("note").textContent = core
+        ? "장기 보유 " + core + "주는 전략 청산 대상에서 제외됩니다."
+        : "보유 내역이 없는 " + selected.group + " 종목입니다.";
+      for (const button of byId("stocks").children) {
+        const stock = stocks.find(
+          (item) => item.ticker === button.querySelector("b").textContent,
+        );
+        const threshold = average(179, stock);
+        const above = stock.bars.at(-1).close > threshold;
+        const label = stock.active
+          ? above
+            ? "보유"
+            : "청산 검토"
+          : above
+            ? "진입 검토"
+            : "대기";
+        button.querySelector("small").textContent = stock.group + " · " + label;
+      }
+      const strategy = simulate(false);
+      rounds = strategy.pairs;
+      byId("report").textContent = ticker + " 전략 비교";
+      byId("history").innerHTML = table(strategy.trades.slice().reverse());
+      const closed = rounds.filter((t) => t.exit);
+      const realized = closed.reduce((sum, t) => sum + t.profit, 0);
+      const openProfit = rounds.find((t) => !t.exit)?.profit ?? 0;
+      byId("totals").innerHTML = [
+        ["실현", realized],
+        ["평가", openProfit],
+        ["합계", strategy.equity - initial],
+      ]
+        .map(
+          ([label, value]) =>
+            label +
+            ' <b class="' +
+            tone(value) +
+            '">' +
+            dollars(value) +
+            "</b>",
+        )
+        .join(" ");
+      const quick = closed.filter((t) => t.exit - t.entry <= 3 && t.profit < 0);
+      byId("insight").textContent =
+        "청산 " +
+        closed.length +
+        "건 중 " +
+        quick.length +
+        "건은 3거래일 이내 손실로 끝났습니다. 해당 손익 합계 " +
+        dollars(quick.reduce((sum, t) => sum + t.profit, 0)) +
+        ".";
+      const maxProfit = Math.max(1, ...rounds.map((t) => Math.abs(t.profit)));
+      byId("pick").replaceChildren();
+      byId("trades").replaceChildren();
+      rounds.forEach((t, index) => {
+        const label = day(t.entry) + " ~ " + (t.exit ? day(t.exit) : "보유 중");
+        byId("pick").add(new Option(label, index));
+        const button = document.createElement("button");
+        button.innerHTML =
+          "<small>" +
+          label +
+          '</small><b class="' +
+          tone(t.profit) +
+          '">' +
+          dollars(t.profit) +
+          '</b><i class="' +
+          tone(t.profit) +
+          '" style="width:' +
+          (Math.abs(t.profit) / maxProfit) * 100 +
+          '%"></i>';
+        button.onclick = () => selectTrade(index, true);
+        byId("trades").append(button);
+      });
+      compare(strategy);
+      const visible = rounds.filter((t) => t.entry >= 180 - count);
+      const recent =
+        visible
+          .filter((t) => t.exit)
+          .sort((a, b) => b.exit - b.entry - (a.exit - a.entry))[0] ??
+        visible.at(-1) ??
+        rounds.at(-1);
+      selectTrade(rounds.indexOf(recent), false);
+    }
+    function compare(strategy) {
+      const rows = [strategy.row];
+      if (byId("testExit").checked) rows.push(simulate(false, true).row);
+      rows.push(simulate(true).row);
+      byId("summary").innerHTML = table(rows);
+    }
+    byId("testExit").onchange = () => compare(simulate(false));
+    byId("outside").onclick = () =>
+      selectTrade(byId("pick").selectedIndex, true);
+    byId("pick").onchange = (event) =>
+      selectTrade(Number(event.target.value), true);
+    function selectTrade(index, reveal) {
+      focusTrade = rounds[index];
+      byId("review").hidden = !focusTrade;
+      byId("pick").selectedIndex = index;
+      Array.from(byId("trades").children).forEach((button, i) =>
+        button.setAttribute("aria-pressed", i === index),
+      );
+      if (focusTrade) {
+        const t = focusTrade;
+        if (reveal && t.entry < 180 - count) count = t.entry >= 120 ? 60 : 120;
+        byId("outside").hidden = t.entry >= 180 - count;
+        if (reveal) cursor = t.exit ?? 179;
+        const label = t.exit ? "실현" : "평가";
+        const endPrice = t.exitPrice ?? selected.bars[179].close;
+        byId("tradePnl").textContent =
+          label +
+          " " +
+          dollars(t.profit) +
+          "  (" +
+          pct(t.profit / t.cost) +
+          ")";
+        byId("tradePnl").className = tone(t.profit);
+        byId("fills").textContent =
+          day(t.entry) +
+          " 매수 $" +
+          money(t.entryPrice) +
+          "  ·  " +
+          (t.exit ? day(t.exit) + " 매도" : "D 종가") +
+          " $" +
+          money(endPrice) +
+          "  ·  " +
+          t.units.toFixed(3) +
+          "주  ·  비용 반영";
+        const signal = (i) =>
+          day(i - 1) +
+          " 종가 " +
+          money(selected.bars[i - 1].close) +
+          (holding(i - 1) ? " > " : " ≤ ") +
+          period +
+          "일선 " +
+          money(average(i - 1));
+        byId("signals").textContent =
+          "진입  " +
+          signal(t.entry) +
+          (t.exit ? "  /  청산  " + signal(t.exit) : "  /  미청산");
+        const held = selected.bars.slice(t.entry, t.exit ?? 180);
+        const highs = held.map((b) => b.high),
+          lows = held.map((b) => b.low);
+        if (t.exit) {
+          highs.push(selected.bars[t.exit].open);
+          lows.push(selected.bars[t.exit].open);
+        }
+        byId("excursion").textContent =
+          "보유 " +
+          held.length +
+          "거래일  ·  매수 단가 대비 최고 " +
+          pct(Math.max(...highs) / t.entryPrice - 1) +
+          "  /  최저 " +
+          pct(Math.min(...lows) / t.entryPrice - 1);
+      }
+      if (focusTrade) {
+        const strip = byId("trades");
+        const item = strip.children[index];
+        strip.scrollLeft +=
+          item.getBoundingClientRect().left -
+          strip.getBoundingClientRect().left -
+          (strip.clientWidth - item.clientWidth) / 2;
+      }
+      if (reveal) {
+        if (
+          chart.getBoundingClientRect().top < 0 ||
+          chart.getBoundingClientRect().bottom > innerHeight
+        )
+          chart.scrollIntoView({ block: "start" });
+      }
+      renderRange();
+    }
+    function renderRange() {
+      const bars = selected.bars;
+      for (const button of byId("ranges").children)
+        button.setAttribute(
+          "aria-pressed",
+          parseInt(button.textContent) === count,
+        );
+      if (cursor < 180 - count) cursor = 179;
+      byId("prices").innerHTML = table(
+        bars
+          .slice(-count)
+          .map((bar, i) => [
+            day(180 - count + i),
+            ...["open", "high", "low", "close"].map((k) => money(bar[k])),
+            bar.volume.toLocaleString(),
+          ])
+          .reverse(),
+      );
+      draw();
+    }
+    function draw() {
+      const width = chart.clientWidth,
+        height = chart.clientHeight,
+        scale = devicePixelRatio;
+      chart.width = width * scale;
+      chart.height = height * scale;
+      const ctx = chart.getContext("2d");
+      ctx.scale(scale, scale);
+      const bars = selected.bars.slice(-count);
+      const means = bars.map((bar, i) => average(180 - count + i));
+      const max = Math.max(...bars.map((b) => b.high), ...means);
+      const min = Math.min(...bars.map((b) => b.low), ...means);
+      const step = (width - 58) / count;
+      const x = (i) => (i + 0.5) * step;
+      const y = (value) =>
+        36 + ((max - value) / (max - min)) * (height * 0.73 - 60);
+      function line(a, b, c, d, color) {
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(a, b);
+        ctx.lineTo(c, d);
+        ctx.stroke();
+      }
+      ctx.font = "12px ui-monospace, monospace";
+      ctx.fillStyle = "#a0adbd";
+      for (let i = 0; i <= 5; i++) {
+        const price = min + ((max - min) * i) / 5;
+        line(0, y(price), width - 58, y(price), "#28323e");
+        ctx.fillText(money(price), width - 52, y(price) + 4);
+      }
+      const start = 180 - count;
+      if (focusTrade && (focusTrade.exit ?? 179) >= start) {
+        const first = Math.max(start, focusTrade.entry);
+        const last = focusTrade.exit ?? 179;
+        ctx.fillStyle = focusTrade.profit >= 0 ? "#ff808417" : "#70b5ff19";
+        ctx.fillRect(
+          (first - start) * step,
+          0,
+          (last - first + 1) * step,
+          height * 0.75,
+        );
+      }
+      bars.forEach((bar, i) => {
+        const up = bar.close >= bar.open;
+        const color = up ? "#ff8084" : "#70b5ff";
+        const body = Math.max(1, step * 0.62);
+        line(x(i), y(bar.high), x(i), y(bar.low), color);
+        ctx.fillStyle = up ? "#10151c" : color;
+        const rect = [
+          x(i) - body / 2,
+          y(Math.max(bar.open, bar.close)),
+          body,
+          Math.max(1, Math.abs(y(bar.open) - y(bar.close))),
+        ];
+        ctx.fillRect(...rect);
+        ctx.strokeRect(...rect);
+        const volume = (bar.volume / 8e6) * height * 0.15;
+        ctx.fillStyle = color + "88";
+        ctx.fillRect(x(i) - body / 2, height - 26 - volume, body, volume);
+        if (i % (count / 4) === 0) {
+          ctx.fillStyle = "#a0adbd";
+          ctx.fillText(day(180 - count + i), x(i), height - 5);
+        }
+      });
+      ctx.lineWidth = 1.7;
+      means.forEach((m, i) => {
+        if (i) line(x(i - 1), y(means[i - 1]), x(i), y(m), "#edd080");
+      });
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.font = "bold 12px sans-serif";
+      for (const t of rounds) {
+        for (const index of [t.entry, t.exit]) {
+          if (index == null || index < start) continue;
+          const buy = index === t.entry;
+          const bar = selected.bars[index];
+          const px = x(index - start);
+          const py = y(buy ? bar.low : bar.high);
+          const direction = buy ? 1 : -1;
+          const color = buy ? "#ff8084" : "#70b5ff";
+          const size = Math.min(6, Math.max(2, step * 0.7));
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.moveTo(px, py + direction * 3);
+          ctx.lineTo(px - size, py + direction * 13);
+          ctx.lineTo(px + size, py + direction * 13);
+          ctx.fill();
+          if (t === focusTrade) {
+            ctx.fillText(
+              buy ? "매수" : "매도",
+              Math.max(14, px),
+              py + (buy ? 26 : -18),
+            );
+            ctx.beginPath();
+            ctx.arc(px, y(bar.open), 4, 0, 2 * Math.PI);
+            ctx.strokeStyle = "#fff";
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
+      const at = x(cursor - 180 + count);
+      ctx.setLineDash([3, 4]);
+      line(at, 0, at, height - 24, "#abb8c8");
+      const bar = selected.bars[cursor];
+      byId("readout").textContent = [
+        day(cursor),
+        "시 " + money(bar.open),
+        "고 " + money(bar.high),
+        "저 " + money(bar.low),
+        "종 " + money(bar.close),
+        pct(bar.close / selected.bars[cursor - 1].close - 1),
+      ].join("  ");
+    }
+    function showStocks(group) {
+      const visible = stocks.filter(
+        (s) => group === "전체" || s.group === group,
+      );
+      if (!visible.includes(selected)) selected = visible[0];
+      const panel = byId("stocks");
+      panel.replaceChildren();
+      visible.forEach((stock) => {
+        const button = document.createElement("button");
+        button.setAttribute("aria-pressed", stock === selected);
+        button.innerHTML =
+          "<span><b>" +
+          stock.ticker +
+          "</b><small>" +
+          stock.group +
+          "</small></span><span>" +
+          money(stock.bars[179].close) +
+          '</span><span class="' +
+          tone(stock.change) +
+          '">' +
+          pct(stock.change) +
+          "</span>";
+        button.onclick = () => {
+          selected = stock;
+          for (const item of panel.children)
+            item.setAttribute("aria-pressed", item === button);
+          refresh();
+        };
+        panel.append(button);
+      });
+      refresh();
+    }
+    function controls(id, action) {
+      const group = byId(id);
+      for (const button of group.children)
+        button.onclick = () => {
+          for (const item of group.children)
+            item.setAttribute("aria-pressed", item === button);
+          action(button.textContent);
+        };
+    }
+    controls("filters", showStocks);
+    controls("ranges", (value) => {
+      count = parseInt(value);
+      refresh();
+    });
+    byId("period").onchange = (event) => {
+      period = Number(event.target.value);
+      refresh();
+    };
+    chart.onclick = (event) => {
+      const i =
+        180 -
+        count +
+        Math.floor((event.offsetX * count) / (chart.clientWidth - 58));
+      const index = rounds.findIndex(
+        (t) => i >= t.entry && i <= (t.exit ?? 179),
+      );
+      if (index >= 0) selectTrade(index, true);
+    };
+    chart.onpointermove = (event) => {
+      cursor =
+        180 -
+        count +
+        Math.min(
+          count - 1,
+          Math.max(
+            0,
+            Math.floor((event.offsetX * count) / (chart.clientWidth - 58)),
+          ),
+        );
+      draw();
+    };
+    chart.onkeydown = (event) => {
+      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      cursor = Math.min(
+        179,
+        Math.max(180 - count, cursor + (event.key === "ArrowLeft" ? -1 : 1)),
+      );
+      draw();
+    };
+    window.onresize = draw;
+    showStocks("전체");
+  </script>
+</html>

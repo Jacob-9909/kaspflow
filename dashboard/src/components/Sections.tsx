@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import type { Horizon, Result, StrategyResult } from "../api";
 import { GRADE_INFO, HORIZON_LABEL, date, dirClass, num, pct, signed, usd } from "../format";
 import { EquityChart, FootballField, Histogram } from "./Charts";
+import { TradeReview } from "./TradeReview";
 import { Term } from "./Glossary";
 import { ModuleLead } from "./Report";
 import { MetaList } from "./ui";
@@ -101,6 +102,8 @@ export function Strategies({ r, selected, onSelect, theme }: { r: Result; select
           </dl>
         </div>
       )}
+      {sel?.wf && r.run_id && <TradeReview key={r.run_id + sel.key} runId={r.run_id} strategy={sel}
+        symbol={r.symbol} currency={r.quote.currency} theme={theme} />}
       <details>
         <summary>검증 방법</summary>
         <p className="hint">숫자는 모두 표본 밖(OOS) 성과입니다. 직전 3년에서 고른 파라미터를 다음 1년에 그대로 써서 이어 붙였습니다. 체결은 다음 날 시가, 편도 비용 0.05%, 현금은 단기 국채 금리.

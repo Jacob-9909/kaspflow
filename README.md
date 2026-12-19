@@ -16,6 +16,12 @@ Google News  ──┼─▶ FastAPI pipeline (8 steps) ────┤
 NVIDIA NIM   ──┘     PostgreSQL cache + history   └─ React dashboard (SSE progress, charts)
 ```
 
+## Trading desk
+
+Sign in to screen current Nasdaq-100 and S&P 500 constituents, monitor watchlist and holdings with five-minute bars, create versioned rules from built-in or registered Python strategies, and run multi-symbol portfolio backtests. Review entries, exits and net P&L, register validated daily strategies in simulated accounts, and record actual positions, fills and investment theses manually. Configure entry, stop and target price alerts and enable mobile notifications in the alert center (ntfy).
+
+Free market data may be delayed or incomplete. Portfolio and simulated results use adjusted OHLC data. Historical index membership and point-in-time fundamental screening are not included.
+
 ## What it checks
 
 - **Validated strategy signals**: 11 strategies (6 ported from midas-touch, plus Turtle breakout, time-series momentum, 10-month trend filter, RSI(2), volatility breakout), 30 parameter variants. Walk-forward out-of-sample results, a Monte Carlo permutation test for timing skill, and the Deflated Sharpe Ratio. Only strategies that pass vote.

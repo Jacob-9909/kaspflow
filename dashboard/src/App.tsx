@@ -8,7 +8,7 @@
  *   /?view=method          검증 방법
  * 라우터 라이브러리 없이 URLSearchParams + history API 로 처리한다. 탭 전환은 replaceState (뒤로 가기가 탭마다 쌓이지 않게).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { analyze, api, type Horizon, type Me, type Quote, type Result, type RunsResponse, type WatchResponse } from "./api";
 import { PriceChart, type PriceLevel } from "./components/Charts";
 import { History, Home, RunsTable } from "./components/History";
@@ -22,21 +22,33 @@ import { TabBar, type TabDef } from "./components/Tabs";
 import { Chevron, MetaList, Skeleton } from "./components/ui";
 import { HORIZON_LABEL, SECTOR_KO, big, date, dateTime, dirClass, pct, usd } from "./format";
 
-type View = "home" | "symbol" | "market" | "history" | "method";
+const Desk = lazy(() => import("./components/Desk"));
+
+type View = "desk" | "home" | "symbol" | "market" | "history" | "method";
 type Route = { view: View; symbol?: string; run?: string; tab?: string };
 
 function readRoute(): Route {
   const p = new URLSearchParams(location.search);
   const tab = p.get("tab") ?? undefined;
+  if (p.get("view") === "desk") return { view: "desk", symbol: p.get("s") || undefined, tab };
+  if (p.get("view") === "home") return { view: "home" };
   if (p.get("view") === "market") return { view: "market" };
   if (p.get("view") === "history") return { view: "history" };
   if (p.get("view") === "method") return { view: "method" };
   if (p.get("run")) return { view: "symbol", run: p.get("run")!, tab };
   if (p.get("s")) return { view: "symbol", symbol: p.get("s")!.toUpperCase(), tab };
-  return { view: "home" };
+  return { view: "desk" };
 }
 
 function routeUrl(r: Route) {
+  if (r.view === "home") return "/?view=home";
+  if (r.view === "desk") {
+    if (!r.symbol && !r.tab) return "/";
+    const desk = new URLSearchParams({ view: "desk" });
+    if (r.symbol) desk.set("s", r.symbol);
+    if (r.tab) desk.set("tab", r.tab);
+    return "/?" + desk.toString();
+  }
   if (r.view === "history") return "/?view=history";
   if (r.view === "market") return "/?view=market";
   if (r.view === "method") return "/?view=method";
@@ -100,12 +112,13 @@ export default function App() {
     <>
       <a className="skip" href="#main">본문으로 건너뛰기</a>
       <header className="topbar">
-        <button className="brand" onClick={() => go({ view: "home" })} aria-label="kaspflow 홈">
+        <button className="brand" onClick={() => go({ view: "desk" })} aria-label="kaspflow 홈">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-6 4 4 8-10" /><path d="M14 5h6v6" /></svg>
-          <span>kaspflow</span><small>매매 검증기</small>
+          <span>kaspflow</span><small>트레이딩 데스크</small>
         </button>
-        <div className="topsearch"><Search onPick={(s) => go({ view: "symbol", symbol: s })} /></div>
+        <div className="topsearch"><Search onPick={(s) => go({ view: route.view === "desk" ? "desk" : "symbol", symbol: s })} /></div>
         <nav className="topnav" aria-label="주 메뉴">
+          {nav("desk", "데스크", <path d="M3 4h18v16H3zM9 4v16m0-6h12" />)}
           {nav("home", "분석", <path d="M5 20v-8M12 20V4M19 20v-5" />)}
           {nav("market", "시장", <path d="M3 12h4l3-7 4 14 3-7h4" />)}
           <a href="/paper/"><svg className="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M5 16V9h3v7M11 16V5h3v11M17 16v-5h3v5" /></svg>모의투자</a>
@@ -120,7 +133,13 @@ export default function App() {
           {me?.authenticated && <button onClick={() => api.logout().then(refreshMe)}>로그아웃</button>}
         </nav>
       </header>
-      <main id="main" className="container">
+      <main id="main" className={route.view === "desk" ? "desk-shell" : "container"}>
+        {route.view === "desk" && <Suspense fallback={<Skeleton kind="block" label="데스크 준비 중" />}>
+          <Desk me={me} onLogin={refreshMe} theme={theme} tab={route.tab} selected={route.symbol}
+            navigate={(tab,symbol,replace) => go({view:"desk",tab,symbol},replace)}
+            analyze={symbol => go({view:"symbol",symbol})}
+            openRun={(run,tab) => go({view:"symbol",run,tab})} />
+        </Suspense>}
         {route.view === "home" && <Home authed={!!me?.authenticated} onPick={(s) => go({ view: "symbol", symbol: s })} onOpen={(id) => go({ view: "symbol", run: id })} />}
         {route.view === "history" && <History onOpen={(id) => go({ view: "symbol", run: id })} />}
         {route.view === "market" && <Market onOpen={(id) => go({ view: "symbol", run: id })} onPick={(s) => go({ view: "symbol", symbol: s })} />}

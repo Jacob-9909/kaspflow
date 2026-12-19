@@ -92,6 +92,29 @@ class TestAPI(unittest.TestCase):
         r = self.c.post("/auth/login", json={"password": "test-pass"})
         self.assertEqual(r.status_code, 200)
 
+    def test_trade_review_api(self):
+        import uuid
+        import numpy as np
+        import review
+        import validation
+        run_id = str(uuid.uuid4())
+        url = f"/runs/{run_id}/review/sma_cross"
+        self.db.saved[run_id] = {"symbol": "SYN"}
+        self.assertEqual(self.c.get(url).status_code, 404)
+        df = ohlcv(1500)
+        rf = np.full(len(df), .0001)
+        self.db.saved[run_id].update(validation=validation.validate_all(df, rf),
+                                     replay=review.snapshot(to_cache(df), rf, df.Close))
+        self.assertNotIn("replay", self.c.get(f"/runs/{run_id}").json())
+        self.assertTrue(self.c.get(url).json()["trades"])
+        self.assertEqual(self.c.post(url+"?symbol=OTHER").status_code, 401)
+        self.login()
+        self.db.set("yf:prices:OTHER", to_cache(ohlcv(1500, seed=4)))
+        self.assertEqual(self.c.post(url+"?symbol=SYN").status_code, 400)
+        result = self.c.post(url+"?symbol=OTHER").json()
+        self.assertFalse(result["ai"])
+        self.assertEqual([c["symbol"] for c in result["checks"]], ["SYN", "OTHER"])
+
     def test_health_contract(self):
         r = self.c.get("/health")
         self.assertEqual(r.status_code, 200)

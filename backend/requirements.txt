@@ -10,3 +10,7 @@ pandas==3.1.1
 yfinance==1.8.0
 # NIM 호출 · 구글 뉴스 RSS
 httpx==0.28.1
+
+# 미국 거래일·조기 폐장
+exchange-calendars==4.13.4
+beautifulsoup4==4.15.0

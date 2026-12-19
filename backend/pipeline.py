@@ -29,6 +29,7 @@ import news as nw
 import personas as pe
 import simulation as sim
 import validation as va
+import review
 import verdict as vd
 
 log = logging.getLogger("kaspflow.pipeline")
@@ -209,6 +210,7 @@ async def run(symbol: str, horizon: str, position: dict | None, cache, llm, load
         "verdict": sel, "verdicts": verdicts, "advice": adv, "narrative": narrative,
         "modules": [module_card(k, mods[k]) for k in vd.MODULES],
         "technical": tech, "regime": reg, "risk": risk, "analogs": analogs,
+        "replay": review.snapshot(b["prices"], rf_d, spy),
         "validation": v, "simulation": {"summary": mc, "plans": plans, "drift": round(drift, 4), "paths": int(paths.shape[0])},
         "fundamentals": {"facts": facts, "quality": qual, "valuation": val, "consensus": cons},
         "news": {"aggregate": sent, "items": items[:40], "error": news_err},

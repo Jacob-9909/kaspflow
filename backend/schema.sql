@@ -45,3 +45,10 @@ CREATE TABLE IF NOT EXISTS stock.engine_weights (
     adopted     BOOLEAN     NOT NULL,
     report      JSONB       NOT NULL
 );
+
+-- 외부 알림은 소유자가 활성화한 경우에만 사용한다.
+CREATE TABLE IF NOT EXISTS stock.desk_push (
+    id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+    topic TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE
+);

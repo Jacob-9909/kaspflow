@@ -1,0 +1,21 @@
+.ledger { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); font-variant-numeric: tabular-nums; }
+.ledger :is(h2,h3,p) { margin: 0; }
+.ledger p, .ledger small, .ledger time, .ledger caption { color: var(--text-muted); font-size: var(--fs-sm); }
+.ledger-head { display: flex; align-items: baseline; gap: var(--s3) var(--s6); flex-wrap: wrap; }
+.ledger-head :is(b,a) { white-space: nowrap; }
+.ledger-head b { padding-inline-start: var(--s2); }
+.ledger-form { display: flex; align-items: flex-end; gap: var(--s3); flex-wrap: wrap; padding: var(--s4); background: var(--surface-2); border-radius: var(--r-lg); }
+.ledger-form :is(h3,small) { flex-basis: 100%; }
+.ledger-form label { display: grid; min-width: 0; gap: var(--s1); flex: 1 1 160px; color: var(--text-muted); font-size: var(--fs-label); }
+.ledger-form .ledger-note { flex-basis: 75%; }
+.ledger-form :is(input,select,textarea) { min-width: 0; width: 100%; padding: var(--s2); min-height: var(--h-md); background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--r-md); font-size: var(--fs-lead); }
+.ledger-form textarea { resize: vertical; }
+.ledger caption { text-align: left; padding-bottom: var(--s2); }
+.ledger-log { list-style: none; padding: 0; margin: 0; font-size: var(--fs-sm); }
+.ledger-log li { display: grid; grid-template-columns: 155px minmax(0, 1fr) auto; align-items: start; gap: var(--s2) var(--s4); padding: var(--s3) 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.ledger-log p { white-space: pre-wrap; }
+@media (max-width: 650px) {
+  .ledger-log li { grid-template-columns: minmax(0, 1fr) auto; }
+  .ledger-log button { grid-column: 2; grid-row: 1 / span 2; }
+  .ledger-form .btn { flex: 1 1 auto; }
+}
