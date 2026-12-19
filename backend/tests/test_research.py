@@ -85,3 +85,32 @@ class ResearchTest(unittest.TestCase):
         trade, = result["rows"][0]["trades"]
         self.assertEqual((trade["price_in"], trade["price_out"]), (11.8, 12))
         self.assertEqual(len(result["days"]), 3)
+
+    def test_fundamental_unknown_pauses_trading_and_resume(self):
+        rule = dict(left="rev_growth_yoy", op=">", right="value", value=10)
+        item = r._item("fund", r.Definition(name="매출", entry={"rules": [rule]}, exit={"rules": [dict(rule, op="<=")]}))
+        df = bars([10, 11, 12, 13, 14, 15, 16])
+        df["rev_growth_yoy"] = [float("nan"), 20, float("nan"), 20, 5, 5, 5]
+        target, _ = r._calculate(item, df)
+        self.assertTrue(pd.isna(target.iloc[0]) and pd.isna(target.iloc[2]))
+        self.assertEqual(target.dropna().tolist(), [1, 1, 0, 0, 0])
+        result = r.compare(r.Request(strategy_id="fund", symbols=["A"]), {"A": df}, item)
+        trade, = result["rows"][0]["trades"]
+        self.assertEqual((trade["entry"], trade["exit"]), (2, 5))
+        self.assertEqual(result["fundamentals"]["A"]["missing"]["fund"], 2)
+        json.dumps(result, allow_nan=False)
+
+    def test_missing_fundamental_preserves_technical_scan(self):
+        from unittest.mock import patch
+        technical = builder(2)
+        rule = dict(left="net_margin", op=">", right="value", value=10)
+        item = r._item("fund", r.Definition(name="재무 전략", entry={"rules": [rule]},
+                                            exit={"rules": [dict(rule, op="<=")]}))
+        df = bars([10, 11, 12, 13])
+        with patch.object(r, "catalog", return_value=[technical, item]), patch.object(r.fh, "load", return_value=([], "SEC 조회 실패")):
+            active, missing = r.evaluate(None, df, symbol="A", with_missing=True)
+            self.assertEqual(active, [technical["label"]])
+            self.assertEqual(missing, ["재무 전략"])
+            self.assertTrue(r.signal(None, "fund", df, symbol="A").isna().all())
+        with patch.object(r, "catalog", return_value=[technical]), patch.object(r.fh, "load", side_effect=AssertionError):
+            self.assertEqual(r.evaluate(None, df, symbol="A"), [technical["label"]])

@@ -15,7 +15,7 @@ class DailyExportTests(unittest.TestCase):
             source = root / "source"
             (source / "deploy").mkdir(parents=True)
             (source / ".venv/bin").mkdir(parents=True)
-            for name in ("daily.sh", "export-unified.sh", "locked.py"):
+            for name in ("daily.sh", "export-unified.sh", "locked.py", "snapshot-ledgers.py"):
                 shutil.copy(Path(__file__).resolve().parents[1] / "deploy" / name, source / "deploy")
             python = source / ".venv/bin/python"
             python.write_text('''#!/bin/bash
@@ -35,6 +35,8 @@ done
             self.assertEqual(len(exports), 2)
             self.assertTrue(all("--history" in line for line in exports))
             self.assertTrue((root / "unified-site/current/backtest/index.html").is_file())
+            self.assertTrue((root / "legacy-snapshots/current/paper.db").is_file())
+            self.assertTrue((root / "legacy-snapshots/current/backtest.db").is_file())
             self.assertFalse((root / "site").exists())
             self.assertFalse((source / "deploy/publish.py").exists())
 
@@ -79,6 +81,7 @@ done
             (source / ".venv/bin").mkdir(parents=True)
             script = source / "deploy/export-unified.sh"
             shutil.copy(Path(__file__).resolve().parents[1] / "deploy/export-unified.sh", script)
+            shutil.copy(Path(__file__).resolve().parents[1] / "deploy/snapshot-ledgers.py", source / "deploy")
             python = source / ".venv/bin/python"
             python.write_text('''#!/bin/bash
 while [ "$#" -gt 0 ]; do

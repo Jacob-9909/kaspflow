@@ -21,4 +21,5 @@ fi
 ln -sfn "${next##*/}" "$UNIFIED/.current-next" || exit 1
 python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$UNIFIED/.current-next" "$UNIFIED/current" || exit 1
 trap - EXIT
+python3 deploy/snapshot-ledgers.py "$ROOT" || exit 1
 find "$UNIFIED" -maxdepth 1 -type d -name '.site.*' -mtime +7 ! -name "${next##*/}" -exec rm -rf -- {} +

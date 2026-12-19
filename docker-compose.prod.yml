@@ -25,7 +25,10 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+    volumes:
+      - ${PAPER_LEGACY_DIR:-/home/ubuntu/kaspflow-paper/legacy-snapshots}:/legacy-paper:ro
     environment:
+      LEGACY_PAPER_DIR: /legacy-paper/current
       POSTGRES_HOST: ${POSTGRES_HOST:-host.docker.internal}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       POSTGRES_DB: ${POSTGRES_DB:-crypto}
@@ -36,6 +39,7 @@ services:
       NIM_MODEL: ${NIM_MODEL:-}
       NIM_FALLBACK_MODEL: ${NIM_FALLBACK_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}
       NIM_RPM: ${NIM_RPM:-40}
+      SEC_USER_AGENT: ${SEC_USER_AGENT:-}
       NTFY_URL: ${NTFY_URL:-}
       APP_PASSWORD: ${APP_PASSWORD:-}
       SESSION_SECRET: ${SESSION_SECRET:-}

@@ -136,3 +136,9 @@
 .plan-editor label input { flex:0 1 56%; }
 .plan-editor details { margin-block:var(--s3); }
 .plan-editor .desk-row { justify-content:flex-start; }
+.desk-missing { display:block; }
+.legacy-json { white-space:pre-wrap; overflow-wrap:anywhere; font-size:var(--fs-label); text-align:left; max-width:700px; max-height:320px; overflow:auto; }
+.legacy-table { max-height:65vh; }
+.legacy-table td { max-width:420px; overflow:hidden; text-overflow:ellipsis; }
+.legacy-table td:has(details[open]) { white-space:normal; }
+.desk-history > .desk-row input { background:var(--surface-2); border:1px solid var(--border-strong); border-radius:var(--r-sm); color:var(--text); padding:var(--s2); min-height:var(--h-sm); font:inherit; }

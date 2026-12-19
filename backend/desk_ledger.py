@@ -339,13 +339,14 @@ def settle(db):
                 raise ValueError("일봉 누락으로 정산 보류")
             if state and abs(float(df.loc[str(day), "Close"]) / float(state["close"]) - 1) > 1e-6:
                 raise ValueError("이전 종가 수정으로 정산 보류")
-            targets = research.signal(db, version, df)
+            targets = research.signal(db, version, df, symbol=symbol)
             marks = list(_marks(df, targets, started, capital, (day, state) if day else None))
             with db.pool.connection() as c, c.transaction():
                 for session, mark in marks:
                     c.execute("""INSERT INTO stock.desk_mark VALUES (%s,%s,%s)
                         ON CONFLICT DO NOTHING""", (i, session, Jsonb(mark)))
-                c.execute("UPDATE stock.desk_account SET warning=NULL WHERE id=%s", (i,))
+                warning = "최신 재무 자료 부족으로 다음 체결 보류" if marks and marks[-1][1]["target"] is None else None
+                c.execute("UPDATE stock.desk_account SET warning=%s WHERE id=%s", (warning, i))
         except Exception as exc:
             if isinstance(exc, ValueError):
                 warning = str(exc)

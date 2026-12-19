@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+import fundamental_history as fh
 import indicators as ta
 import strategies as st
 import validation
@@ -52,16 +53,20 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
 
 
+Indicator = Literal["close", "sma", "ema", "rsi", "volume", "volume_sma", "high", "low",
+                    "rev_growth_yoy", "eps_growth_yoy", "net_margin", "net_income"]
+
+
 class Condition(Input):
-    left: Literal["close", "sma", "ema", "rsi", "volume", "volume_sma", "high", "low"]
+    left: Indicator
     period: int = Field(default=20, ge=1, le=500)
     op: Literal[">", "<", ">=", "<=", "cross_up", "cross_down"]
-    right: Literal["value", "close", "sma", "ema", "rsi", "volume", "volume_sma", "high", "low"]
+    right: Indicator | Literal["value"]
     value: float = Field(ge=-1e12, le=1e12)
 
     @model_validator(mode="after")
     def check_period(self):
-        if self.right not in ("value", "close", "volume") and not (self.value.is_integer() and 1 <= self.value <= 500):
+        if self.right not in ("value", "close", "volume", *fh.FIELDS) and not (self.value.is_integer() and 1 <= self.value <= 500):
             raise ValueError("지표 기간은 1~500 사이의 정수입니다.")
         return self
 
@@ -138,7 +143,19 @@ def _get(items, key):
     raise HTTPException(404, "등록된 전략 버전을 찾지 못했습니다.")
 
 
+def _fields(item):
+    return {rule[side] for group in ("entry", "exit") for rule in item["definition"][group]["rules"]
+            for side in ("left", "right") if rule[side] in fh.FIELDS}
+
+
+def _enrich(db, symbol, df, *items):
+    fields = set().union(*(_fields(item) for item in items if item))
+    return fh.attach(db, symbol, df) if fields and symbol else df
+
+
 def _indicator(df, name, n):
+    if name in fh.FIELDS:
+        return pd.to_numeric(df[name], errors="coerce") if name in df else pd.Series(np.nan, index=df.index)
     if name == "value":
         return pd.Series(n, index=df.index)
     if name == "close":
@@ -176,6 +193,7 @@ def _calculate(item, df):
     d = Definition(**item["definition"])
     base = REGISTERED.get(d.base)
     evidence = {}
+    known = pd.Series(True, index=df.index)
     if base:
         target = base.fn(df, base.grid[d.variant])[0]
         if base.kind == "breakout":
@@ -191,26 +209,44 @@ def _calculate(item, df):
         entry &= _group(df, d.entry, evidence, "진입")
     if d.exit.rules:
         exit_ |= _group(df, d.exit, evidence, "청산")
+    # 재무 정보가 하나라도 누락되면 진입·청산을 모두 보류한다.
+    for group in (d.entry, d.exit):
+        for rule in group.rules:
+            for side, n in ((rule.left, rule.period), (rule.right, rule.value)):
+                if side in fh.FIELDS:
+                    available = _indicator(df, side, n).notna()
+                    known &= available
+                    if rule.op.startswith("cross_"):
+                        known &= available.shift(fill_value=False)
+    entry &= known
+    exit_ &= known
     if d.confirm > 1:
         # 교차 이벤트도 한 번 발생하면 재진입 신호가 나오기 전까지 목표 상태를 유지한다.
         target = st._hold(entry, exit_)
-        exit_ = target.eq(0).rolling(d.confirm).sum().eq(d.confirm)
-        entry = target.eq(1)
-    return st._hold(entry, exit_), evidence
+        exit_ = (target.eq(0) & known).rolling(d.confirm).sum().eq(d.confirm)
+        entry = target.eq(1) & known
+    return st._hold(entry, exit_).where(known), evidence
 
 
-def signal(db, strategy_id: str, df):
+def signal(db, strategy_id: str, df, symbol=None):
     item = _get(catalog(db), strategy_id)
     if item["kind"] != "position":
         raise HTTPException(422, "장중 돌파 전략은 종가 모의매매를 지원하지 않습니다.")
-    return _calculate(item, df)[0]
+    return _calculate(item, _enrich(db, symbol, df, item))[0]
 
 
-def evaluate(db, df):
-    if df.empty:
-        return []
-    return [item["label"] for item in catalog(db)
-            if item["kind"] == "position" and _calculate(item, df)[0].iloc[-1] == 1]
+def evaluate(db, df, symbol=None, *, with_missing=False):
+    active, missing = [], []
+    if not df.empty:
+        items = [item for item in catalog(db) if item["kind"] == "position"]
+        df = _enrich(db, symbol, df, *items)
+        for item in items:
+            target = _calculate(item, df)[0].iloc[-1]
+            if pd.isna(target):
+                missing.append(item["label"])
+            elif target == 1:
+                active.append(item["label"])
+    return (active, missing) if with_missing else active
 
 
 Symbol = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")]
@@ -243,7 +279,7 @@ def _prepare(item, frame, days):
         trigger = frame.High.ge(target)
         trigger.iloc[-1] = False
     else:
-        trigger = target.shift(fill_value=0).eq(1)
+        trigger = target.shift(fill_value=0)
     d = item["definition"]
     base = REGISTERED.get(d["base"])
 
@@ -259,6 +295,8 @@ def _prepare(item, frame, days):
         elif base:
             levels = base.fn(frame.iloc[:i+1], base.grid[d["variant"]])[1]
             parts.extend(f"{key} {value:.2f}" for key, value in levels.items() if value is not None)
+        if _fields(item) and "fundamental_filed" in frame and pd.notna(prior.fundamental_filed):
+            parts.append(f"SEC 공시 {prior.fundamental_filed} ({prior.fundamental_start}~{prior.fundamental_end})")
         for key, (a, b, ok) in evidence.items():
             if pd.notna(a.iloc[i]) and pd.notna(b.iloc[i]):
                 parts.append(f"{key} ({a.iloc[i]:.2f}, {b.iloc[i]:.2f}) {'충족' if ok.iloc[i] else '미충족'}")
@@ -283,7 +321,7 @@ def portfolio(req, frames, days, item, plan, long_share=0., label=None):
     for i, day in enumerate(days):
         stamp = str(day.date())
         for (s, long), trade in list(positions.items()):
-            if long or (not breakout and plan[s][0][i]):
+            if long or (not breakout and (pd.isna(plan[s][0][i]) or plan[s][0][i] == 1)):
                 continue
             px = bars[s][i][0]
             qty = trade["qty"]
@@ -299,7 +337,7 @@ def portfolio(req, frames, days, item, plan, long_share=0., label=None):
             if (long and i) or (not long and long_share == 1) or not budget:
                 continue
             for s in req.symbols:
-                if (s, long) in positions or (not long and not plan[s][0][i]):
+                if (s, long) in positions or (not long and plan[s][0][i] != 1):
                     continue
                 op, high, low, close = bars[s][i]
                 intraday = breakout and not long
@@ -307,7 +345,7 @@ def portfolio(req, frames, days, item, plan, long_share=0., label=None):
                 available = cash if long else max(0., cash - reserved)
                 qty = math.floor(min(available, budget) / (px * buy))
                 if qty < 1:
-                    if long or intraday or i == 0 or not plan[s][0][i-1]:
+                    if long or intraday or i == 0 or plan[s][0][i-1] != 1:
                         skips.append(dict(symbol=s, date=stamp, reason="배분 한도 부족" if budget < px*buy else "현금 부족"))
                     continue
                 cash -= qty * px * buy
@@ -365,11 +403,20 @@ def compare(req, frames, item, other=None):
     plan = {s: _prepare(item, data[s], days) for s in req.symbols}
     rows = [portfolio(req, data, days, item, plan), portfolio(req, data, days, item, {}, 1., "단순 보유"),
             portfolio(req, data, days, item, plan, .5, "장기 50% 병행")]
+    plans = [(item, plan)]
     if other:
         second = {s: _prepare(other, data[s], days) for s in req.symbols}
         rows.append(portfolio(req, data, days, other, second))
+        plans.append((other, second))
+    fundamentals = {}
+    if any(_fields(strategy) for strategy, _ in plans):
+        for s, df in data.items():
+            fundamentals[s] = dict(fh.snapshot(df.loc[days]), missing={
+                strategy["id"]: int(pd.isna(steps[s][1]).sum())
+                for strategy, steps in plans if _fields(strategy)
+            })
     return dict(request=req.model_dump(mode="json"), days=days.strftime("%Y-%m-%d").tolist(), rows=rows,
-                strategy=item, comparison=other,
+                strategy=item, comparison=other, fundamentals=fundamentals,
                 bars={s: df.loc[days, ["Open", "High", "Low", "Close", "Volume"]].values.tolist()
                       for s, df in data.items()})
 
@@ -390,10 +437,14 @@ def backtest(body: Request):
             raise HTTPException(422, f"{s}의 일봉을 불러오지 못했습니다.") from exc
         if df.empty:
             raise HTTPException(422, f"{s}의 일봉이 없습니다. 종목 기호를 확인해 주세요.")
-        frames[s] = df.loc[:str(body.end)] if body.end else df
-    snapshot = {s: [df.index.strftime("%Y-%m-%d").tolist(), df.values.tolist()] for s, df in frames.items()}
+        frames[s] = _enrich(db, s, df.loc[:str(body.end)] if body.end else df, item, other)
+    snapshot = {s: [df.index.strftime("%Y-%m-%d").tolist(), df[["Open", "High", "Low", "Close", "Volume"]].values.tolist()]
+                for s, df in frames.items()}
+    uses_fundamentals = _fields(item) or (other and _fields(other))
+    if uses_fundamentals:
+        snapshot = {s: dict(bars=snapshot[s], fundamentals=fh.snapshot(df)) for s, df in frames.items()}
     request = body.model_dump(mode="json")
-    key = sha256(json.dumps([2, request, item, other, snapshot], sort_keys=True).encode()).hexdigest()
+    key = sha256(json.dumps([3 if uses_fundamentals else 2, request, item, other, snapshot], sort_keys=True).encode()).hexdigest()
     with db.pool.connection() as c:
         old = c.execute("SELECT result FROM stock.research_run WHERE id=%s", (key,)).fetchone()
     if old:

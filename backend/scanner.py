@@ -9,6 +9,7 @@ from datetime import timedelta
 
 import exchange_calendars
 import httpx
+import numpy as np
 import pandas as pd
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, HTTPException
@@ -36,6 +37,9 @@ ALTER TABLE stock.desk_plan ADD COLUMN IF NOT EXISTS target double precision CHE
 CREATE TABLE IF NOT EXISTS stock.desk_bar (
  symbol text NOT NULL, at timestamptz NOT NULL, open double precision, high double precision,
  low double precision, close double precision, volume double precision, PRIMARY KEY(symbol,at));
+CREATE TABLE IF NOT EXISTS stock.desk_bar_sync (
+ symbol text PRIMARY KEY, attempted_at timestamptz NOT NULL, succeeded_at timestamptz,
+ error text);
 CREATE TABLE IF NOT EXISTS stock.desk_alert (
  id bigserial PRIMARY KEY, symbol text NOT NULL, at timestamptz NOT NULL,
  price double precision NOT NULL, level double precision NOT NULL, direction text NOT NULL,
@@ -190,9 +194,11 @@ def _inspect(db, day, row, previous):
         result["price"] = float(h.Close.iloc[-1])
         if len(h) < 200 or not h.index[-200:].equals(CALENDAR.sessions_in_range(h.index[-200], day)):
             return dict(result, status="자료 부족")
-        active = _evaluate(db, h)
+        active, missing = _evaluate(db, h, symbol=symbol, with_missing=True)
+        active = sorted(set(active) | (set(previous or []) & set(missing)))
         status, entered, exited = changes(active, previous, row["held"])
-        return dict(result, active=active, status=status, entered=entered, exited=exited)
+        return dict(result, active=active, status=status, entered=entered, exited=exited,
+                    missing_fundamentals=missing)
     except Exception:
         log.exception("일봉 검색 실패 %s", symbol)
         return result
@@ -291,25 +297,71 @@ def crossing(df, end, level):
     return None
 
 
-def _minutes(symbol, now):
-    import yfinance as yf
-    h = yf.Ticker(symbol).history(period="5d", interval="5m", prepost=False, auto_adjust=False, timeout=8)
+def clean_minutes(df, now):
+    if df.empty:
+        return pd.DataFrame(columns=OHLCV, index=pd.DatetimeIndex([], tz="UTC"))
+    h = df[OHLCV].copy()
+    h.index = pd.to_datetime(h.index, utc=True)
+    h = h.sort_index().loc[lambda f: ~f.index.duplicated(keep="last")]
+    h = h.loc[(h.index <= now.floor("5min")) & (h.index == h.index.floor("5min"))]
     if h.empty:
         return h
-    h = h[OHLCV].dropna()
+    valid = (np.isfinite(h).all(axis=1) & (h[OHLCV[:4]] > 0).all(axis=1) & (h.Volume >= 0)
+             & (h.Low <= h[["Open", "Close"]].min(axis=1))
+             & (h.High >= h[["Open", "Close"]].max(axis=1)))
+    regular = CALENDAR.minutes_in_range(h.index[0] - STEP, h.index[-1])
+    return h.loc[valid & (h.index - STEP).isin(regular)]
+
+
+def _minutes(symbol, now, period="5d"):
+    import yfinance as yf
+    h = yf.Ticker(symbol).history(period=period, interval="5m", prepost=False, auto_adjust=False, timeout=8)
+    if h.empty:
+        return clean_minutes(h, now)
     h.index = h.index.tz_convert("UTC") + STEP  # Yahoo 인덱스는 봉 시작 시각이다.
-    h = h.loc[(h.index <= now.floor("5min")) & (h.Close > 0)]
-    regular = CALENDAR.minutes_in_range(now.floor("min") - pd.Timedelta(days=15), now.floor("min"))
-    return h.loc[(h.index == h.index.floor("5min")) & (h.index - STEP).isin(regular)]
+    return clean_minutes(h, now)
+
+
+def store_minutes(c, symbol, df):
+    if not df.empty:
+        with c.cursor() as cur:
+            cur.executemany("INSERT INTO stock.desk_bar VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                            [(symbol, dt.to_pydatetime(), *values) for dt, *values in df.itertuples(name=None)])
+
+
+def backfill(db, symbol, force=False):
+    """최초·주간 복구 시 무료 최근 60일 범위를 조회. 기존 봉과 알림 이력은 유지한다."""
+    with db.pool.connection() as c:
+        claim = c.execute("""
+            INSERT INTO stock.desk_bar_sync(symbol,attempted_at) VALUES (%s,now())
+            ON CONFLICT(symbol) DO UPDATE SET attempted_at=now(),error=NULL
+            WHERE %s OR stock.desk_bar_sync.attempted_at < now()-interval '1 day'
+              AND (stock.desk_bar_sync.succeeded_at IS NULL
+                OR stock.desk_bar_sync.succeeded_at < now()-interval '7 days')
+            RETURNING attempted_at
+            """, (symbol, force)).fetchone()
+    if not claim:
+        return
+    error = None
+    try:
+        df = _minutes(symbol, pd.Timestamp.now(tz="UTC"), period="60d")
+        if df.empty:
+            raise ValueError("Yahoo Finance 최근 5분봉이 없습니다.")
+        with db.pool.connection() as c:
+            store_minutes(c, symbol, df)
+            c.execute("UPDATE stock.desk_bar_sync SET succeeded_at=now(),error=NULL WHERE symbol=%s AND attempted_at=%s",
+                      (symbol, claim[0]))
+    except Exception:
+        log.exception("분봉 과거 범위 수집 실패 %s", symbol)
+        error = "무료 5분봉 공급원에서 데이터를 받지 못했습니다."
+        with db.pool.connection() as c:
+            c.execute("UPDATE stock.desk_bar_sync SET error=%s WHERE symbol=%s AND attempted_at=%s",
+                      (error, symbol, claim[0]))
+    return error
 
 
 def record(c, symbol, df, end):
-    latest = c.execute("SELECT max(at) FROM stock.desk_bar WHERE symbol=%s", (symbol,)).fetchone()[0]
-    new = df if latest is None else df.loc[df.index > latest]
-    if not new.empty:
-        with c.cursor() as cur:
-            cur.executemany("INSERT INTO stock.desk_bar VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                            [(symbol, dt.to_pydatetime(), *values) for dt, *values in new.itertuples(name=None)])
+    store_minutes(c, symbol, df)
     if end is None or df.empty or df.index[-1] != end:
         return
     plan = c.execute("SELECT price,version,stop,target FROM stock.desk_plan WHERE symbol=%s AND updated_at<=%s",
@@ -435,6 +487,7 @@ def _due(db, now):
 
 async def loop():
     last_end = None
+    last_backfill = None
     try:
         while True:
             try:
@@ -449,6 +502,11 @@ async def loop():
                         await asyncio.gather(*(asyncio.to_thread(_poll, db, s) for s in targets[i:i+3]))
                     last_end = end
                 await asyncio.to_thread(_deliver, db)
+                if end is None and (last_backfill is None or now - last_backfill >= pd.Timedelta(hours=1)):
+                    targets = sorted(set.union(*await asyncio.to_thread(_targets, db)))
+                    for i in range(0, len(targets), 3):
+                        await asyncio.gather(*(asyncio.to_thread(backfill, db, s) for s in targets[i:i+3]))
+                    last_backfill = now
             except Exception:
                 log.exception("데스크 감시 실패")
             await asyncio.sleep(60)

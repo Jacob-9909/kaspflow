@@ -16,13 +16,17 @@ type Row = { label: string; cash: number; invested: number; curve: number[]; tra
   oos_start: string | null; skips: { symbol: string; date: string; reason: string }[] };
 type Settings = { symbols: string[]; fee: number; slip: number; capital: number; cap: number; strategy_id: string;
   compare_id: string | null; start: string | null; end: string | null };
-type Run = { validation?: {label: string; dsr: number; p: number | null; ret: number; folds: number}; id: string; request: Settings; rows: Row[]; days: string[]; bars: Record<string, number[][]> };
+type Fundamentals = { source: string; columns: string[]; values: (string | number | null)[][]; error: string | null; missing: Record<string, number> };
+type Run = { fundamentals?: Record<string, Fundamentals>; validation?: {label: string; dsr: number; p: number | null; ret: number; folds: number}; id: string; request: Settings; rows: Row[]; days: string[]; bars: Record<string, number[][]> };
 type RecordItem = Pick<Run, "id" | "request"> & { label: string; date: string };
 
 const names: Record<string, string> = { close: "종가", sma: "이동평균", ema: "지수이동평균", rsi: "RSI",
-  volume: "거래량", volume_sma: "평균 거래량", high: "직전 최고가", low: "직전 최저가" };
+  volume: "거래량", volume_sma: "평균 거래량", high: "직전 최고가", low: "직전 최저가",
+  rev_growth_yoy: "매출 성장률 (%)", eps_growth_yoy: "희석 EPS 성장률 (%)", net_margin: "순이익률 (%)", net_income: "순이익 (USD)" };
+const fundamentalNames = ["rev_growth_yoy", "eps_growth_yoy", "net_margin", "net_income"];
+const fundamentalMeta: Record<string, string> = { fundamental_filed: "공시일", fundamental_start: "기간 시작", fundamental_end: "기간 종료", fundamental_accession: "공시 번호" };
 const ops: Record<string, string> = { ">": "초과", "<": "미만", ">=": "이상", "<=": "이하", cross_up: "상향 돌파", cross_down: "하향 이탈" };
-const period = (name: string) => !["close", "volume"].includes(name);
+const period = (name: string) => !["close", "volume", ...fundamentalNames].includes(name);
 const options = (obj: Record<string, string>) => Object.entries(obj).map(([key, label]) => <option value={key} key={key}>{label}</option>);
 const newRule = (entry: boolean): Rule => ({ left: "close", period: 14, op: entry ? ">" : "<=", right: "sma", value: 20 });
 const post = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" },
@@ -46,7 +50,7 @@ function Conditions({ entry, group, change }: { entry: boolean; group: Group; ch
         <select aria-label={label + " 지표"} value={rule.left} onChange={e => update({ left: e.target.value })}>{options(names)}</select>
         {period(rule.left) && <input aria-label={label + " 지표 기간"} type="number" min="1" max="500" required value={rule.period} onChange={e => update({ period: +e.target.value })} />}
         <select aria-label={label + " 비교"} value={rule.op} onChange={e => update({ op: e.target.value })}>{options(ops)}</select>
-        <select aria-label={label + " 기준"} value={rule.right} onChange={e => update({ right: e.target.value })}>{options({ value: "숫자", ...names })}</select>
+        <select aria-label={label + " 기준"} value={rule.right} onChange={e => update({ right: e.target.value, ...(e.target.value === "value" ? { value: 0 } : {}) })}>{options({ value: "숫자", ...names })}</select>
         {period(rule.right) && <input aria-label={label + " 기준값 또는 기간"} type="number" required step={rule.right === "value" ? "any" : 1}
           min={rule.right === "value" ? undefined : 1} max={rule.right === "value" ? undefined : 500}
           value={rule.value} onChange={e => update({ value: +e.target.value })} />}
@@ -77,6 +81,7 @@ function Editor({ source, save, busy }: { source: Strategy; save: (d: Definition
     </div>
     {(!d.base || source.kind === "position") && <>
       <p className="hint">{d.base ? "기본 전략이 보유일 때 진입 조건을 더 확인합니다. 기본 청산 또는 추가 청산 조건 중 하나가 맞으면 매도합니다." : "각 지표 옆에 거래일 수를 입력하세요. 진입과 청산이 겹치면 청산을 우선합니다."}</p>
+      <p className="hint">SEC 재무 지표는 최근 공시의 회계연도 누적 또는 연간 실적입니다. 성장률은 전년 동기간 대비이며 20은 20%를 뜻합니다. 전년 값이 0 이하이면 성장률은 미확인입니다. 공시 다음 거래일에 반영하고, 필요한 실적이 없으면 진입·청산을 보류합니다.</p>
       <div className="rs-groups">
         <Conditions entry group={d.entry} change={entry => set({ ...d, entry })} />
         <Conditions entry={false} group={d.exit} change={exit => set({ ...d, exit })} />
@@ -128,6 +133,26 @@ function Results({ run, onPick }: { run: Run; onPick: (s: string) => void }) {
       <EquityChart a={lines[active]} b={lines[active === 1 ? 0 : 1]} aLabel={row.label} bLabel={other.label} theme={theme} />
       <input className="rs-slider" type="range" aria-label="자산곡선 거래일" min={0} max={days.length-1} value={cursor} onChange={e => setCursor(+e.target.value)} />
       <p aria-live="polite">{days[cursor]}　{row.label} {usd(row.curve[cursor])}　{other.label} {usd(other.curve[cursor])}</p>
+      {run.fundamentals && Object.keys(run.fundamentals).length > 0 && <details>
+        <summary>시점별 SEC 재무 데이터 · 판단 보류 내역</summary>
+        <p className="hint">공시일 다음 거래일 종가 판단부터 사용합니다. 실적이 없는 날짜는 신호를 보류하고 보유 상태를 유지합니다.</p>
+        <p>자산곡선에서 선택한 {days[cursor]}의 실적</p>
+        <div className="table-wrap"><table className="table compact">
+          <thead><tr><th>종목</th>{fundamentalNames.map(c => <th key={c}>{names[c]}</th>)}
+            {Object.values(fundamentalMeta).map(c => <th key={c}>{c}</th>)}</tr></thead>
+          <tbody>{Object.entries(run.fundamentals).map(([symbol, data]) => <tr key={symbol}>
+            <th scope="row">{symbol}</th>{[...fundamentalNames, ...Object.keys(fundamentalMeta)].map(c => {
+              const value = data.values[cursor]?.[data.columns.indexOf(c)];
+              return <td key={c}>{value == null ? "—" : typeof value === "number" ? (c === "net_income" ? usd(value) : value.toFixed(2)) : value}</td>;
+            })}
+          </tr>)}</tbody>
+        </table></div>
+        <p className="hint">SEC EDGAR Companyfacts · 기간 내 판단 보류 일수</p>
+        {Object.entries(run.fundamentals).map(([symbol, data]) => <p key={symbol}>
+          {symbol} · {Object.entries(data.missing).map(([id, count]) => (id === req.strategy_id ? rows[0].label : rows[rows.length - 1].label) + " " + count + "일").join(" · ")}
+          {data.error && <span role="alert"> · {data.error}</span>}
+        </p>)}
+      </details>}
       <details><summary>일별 자산 표</summary><div className="table-wrap"><table className="table compact"><thead><tr><th>거래일</th><th>{row.label}</th><th>{other.label}</th></tr></thead>
         <tbody>{days.map((day, i) => <tr key={day}><td>{day}</td><td>{usd(row.curve[i])}</td><td>{usd(other.curve[i])}</td></tr>)}</tbody></table></div></details>
     </section>
@@ -239,7 +264,7 @@ export default function Research({ symbol, onPick }: { symbol: string; onPick: (
             <button className="btn primary" disabled={busy}>{busy ? "처리 중…" : "백테스트 실행"}</button>
           </div>
         </form>
-        <p className="hint">기간을 비우면 공통 일봉 전체를 사용합니다. 한 계좌에서 매도 후 입력 순서대로 정수 주를 매수합니다. 종목당 한도가 100%면 첫 종목이 원금을 대부분 쓸 수 있습니다.</p>
+        <p className="hint">기간을 비우면 공통 일봉 전체를 사용합니다. 직접 선택한 종목의 실제 과거 지수 편입 여부는 달랐을 수 있습니다. 한 계좌에서 매도 후 입력 순서대로 정수 주를 매수합니다. 종목당 한도가 100%면 첫 종목이 원금을 대부분 쓸 수 있습니다.</p>
         {history.length > 0 && <label>이전 검증 기록<select value={run?.id ?? ""} disabled={busy} onChange={e => {
           const id = e.target.value;
           if (id) void execute(async () => setRun(await getJSON<Run>("/desk/backtests/" + id)));

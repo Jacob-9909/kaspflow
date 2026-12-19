@@ -3,20 +3,23 @@ import { api, getJSON, type Candle, type Me, type Quote, type WatchOverviewItem 
 import { num, pct, dirClass, dateTime, usd } from "../format";
 import { PriceChart, type PriceLevel } from "./Charts";
 import { LoginForm } from "./Run";
+import IndexHistory from "./IndexHistory";
 import { TabBar } from "./Tabs";
 import "./desk.css";
 
+const Intraday = lazy(() => import("./Intraday"));
+const LegacyPaper = lazy(() => import("./LegacyPaper"));
 const Research = lazy(() => import("./Research"));
 const Ledger = lazy(() => import("./Ledger"));
 const tabs = [
   {key:"monitor",label:"매매 데스크"}, {key:"scan",label:"종목 발굴"},
-  {key:"research",label:"전략 · 백테스트"}, {key:"paper",label:"전략 모의투자"},
+  {key:"research",label:"전략 · 백테스트"}, {key:"intraday",label:"분봉 검증"}, {key:"paper",label:"전략 모의투자"}, {key:"legacy",label:"기존 원장"},
   {key:"ledger",label:"보유 · 매매일지"}, {key:"alerts",label:"알림 센터"},
 ];
 
 type ScanRow = {
   symbol:string; indices:string[]; sector:string; price:number|null; active:string[];
-  entered:string[]; exited:string[]; status:string;
+  entered:string[]; exited:string[]; status:string; missing_fundamentals?:string[];
 };
 type Scan = {
   date:string|null; running:boolean; total:number; success:number; missing:number;
@@ -83,6 +86,7 @@ function Screener({scan,onPick,refresh}:{scan?:Scan;onPick:PickStock;refresh:()=
       <span className="hint">{scan?.date??"첫 검색 대기"}　성공 {scan?.success??0} / {scan?.total??0}　누락 {scan?.missing??0}</span>
       <button className="btn primary" disabled={busy||scan?.running} onClick={start}>{scan?.running?"검색 중…":"지금 검색"}</button>
     </div>
+    <IndexHistory onPick={onPick}/>
     <p className="hint">현재 지수 구성 종목을 중복 없이 검색합니다. 첫 관측 이후부터 직전 확정 일봉과 비교해 진입과 청산 조건을 표시합니다.</p>
     {(error||scan?.error)&&<p role="alert">{error||scan?.error}</p>}
     <div className="desk-row desk-filters">
@@ -96,7 +100,7 @@ function Screener({scan,onPick,refresh}:{scan?:Scan;onPick:PickStock;refresh:()=
       <thead><tr>{["종목","종가","상태","신규 진입","조건 해제","보유 조건 충족","업종","지수"].map(x=><th scope="col" key={x}>{x}</th>)}</tr></thead>
       <tbody>{results.map(r=><tr className="clickable" key={r.symbol} onClick={()=>onPick(r.symbol)}>
         <th scope="row"><button className="link">{r.symbol}</button></th><td>{usd(r.price)}</td>
-        <td className={r.exited.length?"down":r.entered.length?"up":""}>{r.status}</td>
+        <td className={r.exited.length?"down":r.entered.length?"up":""}>{r.status}{!!r.missing_fundamentals?.length&&<small className="desk-missing">재무 보류 {r.missing_fundamentals.length}</small>}</td>
         {[r.entered,r.exited,r.active].map((names,i)=><td key={i} className="desk-names">{names.join(" · ")||"—"}</td>)}
         <td>{r.sector}</td><td>{r.indices.join(" · ")}</td>
       </tr>)}</tbody>
@@ -280,6 +284,7 @@ function Monitor({symbol,onPick,watch,scan,alerts,positions,refresh,props}:{
         <div className="desk-row"><h2>매매 조건</h2><small>{scan?.date??"일봉 기준"}</small></div>
         <h3>{signal?.status??holding?.verdicts[holding.horizon]?.label??"분석 대기"}</h3>
         {signal?.exited.length?<p className="down">해제　{signal.exited.join(" · ")}</p>:null}
+        {!!signal?.missing_fundamentals?.length&&<p className="hint">재무 자료 보류　{signal.missing_fundamentals.join(" · ")}</p>}
         {signal?.entered.length?<p className="up">진입　{signal.entered.join(" · ")}</p>:null}
         <p className="hint">{signal?.active.length?"충족　"+signal.active.join(" · "):last?.headline??holding?.headline??"종목 분석에서 전략별 판단을 확인하세요."}</p>
         <div className="desk-row">
@@ -339,7 +344,7 @@ export default function Desk(props:Props){
         !privateView?<DeskLogin {...props}/>:
         active==="scan"?<Screener scan={scan?.value} onPick={pick} refresh={refresh}/>:
         active==="alerts"?<AlertCenter data={alerts?.value} onPick={pick}/>:
-        active==="research"?<Research symbol={symbol} onPick={pick}/>:<Ledger key={active} symbol={symbol} onPick={pick} paper={active==="paper"}/>}
+        active==="research"?<Research symbol={symbol} onPick={pick}/>:active==="intraday"?<Intraday key={symbol} symbol={symbol}/>:active==="legacy"?<LegacyPaper symbol={symbol}/>:<Ledger key={active} symbol={symbol} onPick={pick} paper={active==="paper"}/>}
       </Suspense>
     </div>
   </>

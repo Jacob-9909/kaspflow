@@ -39,6 +39,9 @@ from pydantic import BaseModel
 import desk_ledger
 import research
 import scanner
+import intraday
+import legacy_paper
+import index_history
 import engine_backtest
 import overview
 import review
@@ -113,7 +116,7 @@ async def lifespan(_: FastAPI):
     workers = []
     if os.environ.get("AUTORUN", "1") != "0":
         S.autorun = asyncio.create_task(_autorun_loop())
-        workers = [S.autorun, asyncio.create_task(scanner.loop()), asyncio.create_task(desk_ledger.loop())]
+        workers = [S.autorun, asyncio.create_task(scanner.loop()), asyncio.create_task(desk_ledger.loop()), asyncio.create_task(legacy_paper.loop())]
     try:
         yield
     finally:
@@ -524,14 +527,18 @@ def _guard(request: Request) -> None:
 
 def _init_desk(db):
     with db.pool.connection() as conn, conn.transaction():
-        for module in (research, desk_ledger, scanner):
-            conn.execute(module.SCHEMA)
+        for module in (research, desk_ledger, scanner, intraday, legacy_paper, index_history):
+            if module.SCHEMA:
+                conn.execute(module.SCHEMA)
 
 
 research.configure(lambda: S.db)
 desk_ledger.configure(lambda: S.db)
 scanner.configure(lambda: S.db, desk_ledger.symbols, research.evaluate)
-for module in (research, desk_ledger, scanner):
+intraday.configure(lambda: S.db)
+legacy_paper.configure(lambda: S.db)
+index_history.configure(lambda: S.db)
+for module in (research, desk_ledger, scanner, intraday, legacy_paper, index_history):
     app.include_router(module.router, prefix="/desk", dependencies=[Depends(_guard)])
 
 

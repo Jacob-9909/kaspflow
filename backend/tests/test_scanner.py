@@ -61,9 +61,44 @@ class TestScanner(unittest.TestCase):
         self.assertEqual(s.changes(['b'], ['a'], True), ('청산 검토', ['b'], ['a']))
         self.assertEqual(s.changes([], ['a'], False), ('조건 해제', [], ['a']))
 
+    def test_missing_fundamental_does_not_clear_active_strategy(self):
+        day = pd.Timestamp('2026-11-27').date()
+        df = pd.DataFrame({'Close': 10.0}, index=s.CALENDAR.sessions_in_range('2025-11-01', day))
+        with patch.object(s, 'history', return_value=df), patch.object(
+                s, '_evaluate', return_value=(['가격 전략'], ['재무 전략']), create=True):
+            result = s._inspect(None, day, {'symbol': 'TEST', 'held': True}, ['재무 전략'])
+        self.assertEqual(result['active'], ['가격 전략', '재무 전략'])
+        self.assertEqual(result['exited'], [])
+        self.assertEqual(result['missing_fundamentals'], ['재무 전략'])
+
+    def test_minute_validation_excludes_after_hours_and_bad_prices(self):
+        index = pd.to_datetime(['2026-11-27 14:30Z', '2026-11-27 14:35Z',
+                                '2026-11-27 17:55Z', '2026-11-27 18:00Z',
+                                '2026-11-27 18:05Z', '2026-11-28 15:00Z'])
+        df = pd.DataFrame([[100, 101, 99, 100, 10]] * len(index), index=index, columns=s.OHLCV)
+        df.loc[index[2], 'High'] = 90
+        actual = s.clean_minutes(df, pd.Timestamp('2026-11-29 00:00Z'))
+        self.assertEqual(list(actual.index), [index[1], index[3]])
+
 
 @unittest.skipUnless(os.getenv('TEST_DATABASE_URL'), 'TEST_DATABASE_URL 이 없어 건너뜀')
 class TestMonitor(unittest.TestCase):
+    def test_backfill_inserts_old_gap_without_alert(self):
+        from db import DB
+        db = DB(os.environ['TEST_DATABASE_URL'])
+        db.pool.open(wait=True)
+        self.addCleanup(db.close)
+        db.init_schema()
+        index = pd.date_range('2026-12-17 15:00Z', periods=3, freq=s.STEP)
+        df = pd.DataFrame([[99,101,98,100,10]]*3, columns=s.OHLCV,index=index)
+        with db.pool.connection() as c, c.transaction(force_rollback=True):
+            c.execute(s.SCHEMA)
+            s.record(c, 'ZZGAP', df.iloc[[0, 2]], None)
+            s.store_minutes(c, 'ZZGAP', df)
+            s.store_minutes(c, 'ZZGAP', df)
+            self.assertEqual(c.execute("SELECT count(*) FROM stock.desk_bar WHERE symbol='ZZGAP'").fetchone()[0], 3)
+            self.assertEqual(c.execute("SELECT count(*) FROM stock.desk_alert WHERE symbol='ZZGAP'").fetchone()[0], 0)
+
     def test_same_bar_only_once(self):
         from db import DB
         db = DB(os.environ['TEST_DATABASE_URL'])

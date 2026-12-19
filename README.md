@@ -20,7 +20,7 @@ NVIDIA NIM   ──┘     PostgreSQL cache + history   └─ React dashboard (
 
 Sign in to screen current Nasdaq-100 and S&P 500 constituents, monitor watchlist and holdings with five-minute bars, create versioned rules from built-in or registered Python strategies, and run multi-symbol portfolio backtests. Review entries, exits and net P&L, register validated daily strategies in simulated accounts, and record actual positions, fills and investment theses manually. Configure entry, stop and target price alerts and enable mobile notifications in the alert center (ntfy).
 
-Free market data may be delayed or incomplete. Portfolio and simulated results use adjusted OHLC data. Historical index membership and point-in-time fundamental screening are not included.
+Free market data may be delayed or incomplete. Portfolio and simulated results use adjusted OHLC data. The desk supports filing-date-aware SEC revenue and diluted EPS growth, net income and margin conditions. It also offers five-minute intraday backtests on complete stored sessions, monthly archived index constituent lookups dating to July 2023, and PostgreSQL copies of the legacy simulated trading ledgers with integrity verification and SQLite restore downloads. Monthly constituent snapshots and free market data have limited historical coverage.
 
 ## What it checks
 
