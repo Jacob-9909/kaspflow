@@ -8,7 +8,7 @@
 .ledger-form :is(h3,small) { flex-basis: 100%; }
 .ledger-form label { display: grid; min-width: 0; gap: var(--s1); flex: 1 1 160px; color: var(--text-muted); font-size: var(--fs-label); }
 .ledger-form .ledger-note { flex-basis: 75%; }
-.ledger-form :is(input,select,textarea) { min-width: 0; width: 100%; padding: var(--s2); min-height: var(--h-md); background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--r-md); font-size: var(--fs-lead); }
+.ledger-form :is(input,select,textarea) { min-width: 0; width: 100%; padding: var(--s2); min-height: var(--h-md); background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--r-sm); font-size: var(--fs-sm); font-family: var(--font-mono); }
 .ledger-form textarea { resize: vertical; }
 .ledger caption { text-align: left; padding-bottom: var(--s2); }
 .ledger-log { list-style: none; padding: 0; margin: 0; font-size: var(--fs-sm); }

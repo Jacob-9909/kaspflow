@@ -25,28 +25,27 @@
   display: inline-flex;
   flex-wrap: wrap;
   gap: 2px;
-  padding: 3px;
-  margin-bottom: var(--s4);
-  background: var(--surface-2);
+  padding: 2px;
+  margin-bottom: var(--s3);
+  background: var(--surface);
   border-radius: var(--r-md);
   border: 1px solid var(--border);
 }
 .desk-subnav button {
   border: 0;
   background: transparent;
-  padding: 6px var(--s3);
+  padding: 5px var(--s3);
   border-radius: var(--r-sm);
   color: var(--text-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-caption);
   font-weight: 600;
   cursor: pointer;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .desk-subnav button:hover { color: var(--text); }
 .desk-subnav button[aria-pressed="true"] {
-  background: var(--thumb);
+  background: var(--surface-3);
   color: var(--text);
-  box-shadow: var(--shadow-low);
   font-weight: 700;
 }
 @media (max-width: 1120px) {

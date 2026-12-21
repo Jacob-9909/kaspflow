@@ -2,8 +2,8 @@
 .research > section { background: var(--surface); padding: var(--s4); border: 1px solid var(--border); border-radius: var(--r-lg); min-width: 0; }
 .research .rs-fields { display: flex; align-items: end; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s3); }
 .research .rs-fields > :is(h2, strong, span) { margin: 0; align-self: center; }
-.research label { display: inline-flex; flex-direction: column; gap: var(--s1); color: var(--text-muted); font-size: var(--fs-label); min-width: 0; max-width: 100%; }
-.research :is(input, select) { background: var(--surface-2); border: 1px solid var(--border-strong); padding: var(--s1) var(--s2); border-radius: var(--r-md); color: var(--text); font-size: var(--fs-sm); min-height: var(--h-sm); min-width: 0; max-width: 100%; }
+.research label { display: inline-flex; flex-direction: column; gap: var(--s1); color: var(--text-muted); font-size: var(--fs-caption); min-width: 0; max-width: 100%; }
+.research :is(input, select) { background: var(--surface-2); border: 1px solid var(--border-strong); padding: 4px var(--s2); border-radius: var(--r-sm); color: var(--text); font-size: var(--fs-sm); font-family: var(--font-mono); min-height: var(--h-sm); min-width: 0; max-width: 100%; }
 .research input[type=number] { width: 8rem; }
 .research .rs-symbols { flex: 1 1 16rem; }
 .research summary { color: var(--text-muted); cursor: pointer; padding-block: var(--s2); font-weight: 600; }

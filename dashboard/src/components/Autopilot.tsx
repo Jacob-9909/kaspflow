@@ -506,7 +506,17 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
         <div className="ap-meta num">
           <span>유니버스 <b>{run?.universe_size ?? "—"}</b>종목</span>
           <span>기준 거래일 <b>{run?.session_day ?? "대기"}</b></span>
-          {intra && <span>장중 AI 점검 <b>{cpDone}/{cpTotal}</b>{intra.market_open && intra.next_checkpoint ? ` · 다음 ${intra.next_checkpoint} NY` : ""}</span>}
+          {intra && <span className="ap-cp-wrap">
+            장중 AI <b>{cpDone}/{cpTotal}</b>
+            <span className="ap-cp-ticks" role="img" aria-label={`장중 AI 체크포인트 ${cpDone}/${cpTotal} 완료`}>
+              {intra.checkpoints.map(cp => {
+                const done = intra.completed_checkpoints.includes(cp);
+                const next = intra.market_open && intra.next_checkpoint === cp;
+                return <i key={cp} title={`${cp} NY`} className={done ? "done" : next ? "next" : ""} />;
+              })}
+            </span>
+            {intra.market_open && intra.next_checkpoint ? ` ${intra.next_checkpoint} NY` : ""}
+          </span>}
           {run?.finished_at && <span>최근 실행 {dateTime(run.finished_at)}</span>}
         </div>
       </div>

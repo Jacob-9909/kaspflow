@@ -16,7 +16,7 @@ function baseOptions() {
   return {
     autoSize: true,
     layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css("--text-muted"),
-      fontFamily: "Pretendard Variable, Pretendard, system-ui, sans-serif", fontSize: 11 },
+      fontFamily: "JetBrains Mono, Pretendard Variable, ui-monospace, SFMono-Regular, monospace", fontSize: 11 },
     grid: { vertLines: { color: css("--grid") }, horzLines: { color: css("--grid") } },
     rightPriceScale: { borderColor: css("--border") },
     timeScale: { borderColor: css("--border") },
