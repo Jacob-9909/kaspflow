@@ -66,14 +66,23 @@ type AIBriefing = {
 };
 type AIDecision = {
   id: number; session_day: string; symbol: string;
-  kind: "entry_review" | "position_watch" | "committee";
+  kind: string;
   model: string; decision: string; conviction: number | null; sl_tighten: boolean;
   payload: Record<string, unknown>; tokens: number; created_at: string;
+};
+type IntradayInfo = {
+  market_open: boolean;
+  session_day: string | null;
+  checkpoints: string[];
+  completed_checkpoints: string[];
+  next_checkpoint: string | null;
+  last_tick_at: string | null;
 };
 type Overview = {
   bots: BotSummary[]; last_run: RunInfo | null; running: boolean; regime: string;
   ai_status?: AIStatus; briefing?: AIBriefing | null;
   recent_orders?: TradeOrder[];
+  intraday?: IntradayInfo;
 };
 type OpenPosition = {
   symbol: string; sector: string; qty: number; avg_cost: number; entry_px: number; entry_day: string;
@@ -97,6 +106,37 @@ type BotDetail = {
 
 type SubTab = "queue" | "ai";
 type TradeView = "live" | "backtest";
+type SymbolSort = "recent" | "pnl_desc" | "pnl_asc" | "trades" | "win_rate";
+type TradeSort = "recent" | "pnl_desc" | "pnl_asc" | "ret_desc" | "ret_asc" | "hold_desc";
+
+const SYMBOL_SORTS: [SymbolSort, string][] = [
+  ["recent", "최근순"],
+  ["pnl_desc", "수익 높은순"],
+  ["pnl_asc", "손실 큰순"],
+  ["trades", "매매 많은순"],
+  ["win_rate", "승률순"],
+];
+const TRADE_SORTS: [TradeSort, string][] = [
+  ["recent", "최신순"],
+  ["pnl_desc", "손익($) 높은순"],
+  ["pnl_asc", "손익($) 낮은순"],
+  ["ret_desc", "수익률(%) 높은순"],
+  ["ret_asc", "수익률(%) 낮은순"],
+  ["hold_desc", "보유기간 긴순"],
+];
+
+function sortTrades(list: TradeRecord[], by: TradeSort): TradeRecord[] {
+  if (by === "recent") return list;
+  const copy = [...list];
+  copy.sort((a, b) => {
+    if (by === "pnl_desc") return (b.pnl ?? -Infinity) - (a.pnl ?? -Infinity);
+    if (by === "pnl_asc") return (a.pnl ?? Infinity) - (b.pnl ?? Infinity);
+    if (by === "ret_desc") return (b.pnl_pct ?? -Infinity) - (a.pnl_pct ?? -Infinity);
+    if (by === "ret_asc") return (a.pnl_pct ?? Infinity) - (b.pnl_pct ?? Infinity);
+    return (b.hold_days ?? 0) - (a.hold_days ?? 0);
+  });
+  return copy;
+}
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const usdInt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
@@ -125,12 +165,19 @@ const EXIT_SHORT: Record<string, string> = {
   tp: "익절", sl: "손절", trailing: "트레일", time_stop: "타임",
   signal: "신호", regime: "국면", fundamental: "실적", ai_risk: "AI", kill_switch: "킬",
 };
-const AI_KIND_LABEL: Record<AIDecision["kind"], string> = {
-  entry_review: "진입 심의", position_watch: "보유 감시", committee: "투자위원회",
-};
+function formatAiKind(kind: string): string {
+  if (kind === "entry_review") return "진입 심의";
+  if (kind === "position_watch") return "보유 감시";
+  if (kind === "committee") return "투자위원회";
+  if (kind.startsWith("intraday_open:")) return `개장 점검 (${kind.slice("intraday_open:".length)})`;
+  if (kind.startsWith("intraday_watch:")) return `장중 감시 (${kind.slice("intraday_watch:".length)})`;
+  if (kind.startsWith("intraday_alert:")) return `급락 긴급 (${kind.slice("intraday_alert:".length)})`;
+  return kind;
+}
 const AI_DEC_LABEL: Record<string, string> = {
   approve: "승인", caution: "주의", veto: "거부",
   hold: "유지", tighten_stop: "손절 강화", exit: "청산 권고",
+  execute: "진입 승인", cancel: "진입 보류",
   select: "선정 완료", hold_cash: "현금 대기",
 };
 const BIAS_LABEL: Record<AIBriefing["regime_bias"], string> = {
@@ -186,6 +233,8 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   const [chartMode, setChartMode] = useState<"backtest" | "live">("backtest");
   const [subTab, setSubTab] = useState<SubTab>("queue");
   const [tradeView, setTradeView] = useState<TradeView>("backtest");
+  const [symbolSort, setSymbolSort] = useState<SymbolSort>("recent");
+  const [tradeSort, setTradeSort] = useState<TradeSort>("recent");
   const [chartSym, setChartSym] = useState<string>("");
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [chartState, setChartState] = useState<{ key: string; data?: BotChartData; error?: string; loading: boolean }>({
@@ -256,6 +305,22 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
     return [...map.values()];
   }, [activeTrades]);
 
+  const sortedSymbolGroups = useMemo(() => {
+    if (symbolSort === "recent") return symbolGroups;
+    const arr = [...symbolGroups];
+    arr.sort((a, b) => {
+      if (symbolSort === "pnl_desc") return b.pnl - a.pnl;
+      if (symbolSort === "pnl_asc") return a.pnl - b.pnl;
+      if (symbolSort === "trades") return b.trades.length - a.trades.length || b.pnl - a.pnl;
+      const aw = a.closed > 0 ? a.wins / a.closed : -1;
+      const bw = b.closed > 0 ? b.wins / b.closed : -1;
+      return bw - aw || b.pnl - a.pnl;
+    });
+    return arr;
+  }, [symbolGroups, symbolSort]);
+
+  const sortedAllTrades = useMemo(() => sortTrades(activeTrades, tradeSort), [activeTrades, tradeSort]);
+
   useEffect(() => {
     if (!symbolGroups.length) {
       setChartSym("");
@@ -263,14 +328,18 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
       return;
     }
     if (!chartSym || !symbolGroups.some(g => g.symbol === chartSym)) {
-      setChartSym(symbolGroups[0].symbol);
+      setChartSym((sortedSymbolGroups[0] ?? symbolGroups[0]).symbol);
       setFocusedKey(null);
     }
-  }, [symbolGroups, chartSym]);
+  }, [symbolGroups, sortedSymbolGroups, chartSym]);
 
   const activeGroup = useMemo(
-    () => symbolGroups.find(g => g.symbol === chartSym) ?? symbolGroups[0],
-    [symbolGroups, chartSym],
+    () => symbolGroups.find(g => g.symbol === chartSym) ?? sortedSymbolGroups[0] ?? symbolGroups[0],
+    [symbolGroups, sortedSymbolGroups, chartSym],
+  );
+  const sortedGroupTrades = useMemo(
+    () => sortTrades(activeGroup?.trades ?? [], tradeSort),
+    [activeGroup, tradeSort],
   );
   const adjustedChart = tradeView === "backtest";
   const chartCacheKey = activeGroup ? `${activeGroup.symbol}:${adjustedChart ? "adj" : "raw"}` : "";
@@ -419,6 +488,9 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   const liveTradesCount = detail?.live_trades?.length ?? 0;
   const btTradesCount = detail?.backtest_summary?.recent_trades?.length ?? 0;
   const nonPairLiveOrders = (detail?.orders ?? []).filter(o => o.side === "dividend" || o.side === "split" || o.status === "skipped");
+  const intra = data.intraday;
+  const cpDone = intra?.completed_checkpoints.length ?? 0;
+  const cpTotal = intra?.checkpoints.length ?? 6;
 
   return <section className="ap">
     <header className="ap-command">
@@ -428,9 +500,13 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
           <i className="ap-dot-live" aria-hidden="true" />
           {REGIME_LABEL[data.regime] ?? data.regime}
         </span>
+        {intra && <span className={`ap-session ${intra.market_open ? "open" : "closed"}`}>
+          {intra.market_open ? "정규장 5분 감시" : "장외 · 마감 정산"}
+        </span>}
         <div className="ap-meta num">
           <span>유니버스 <b>{run?.universe_size ?? "—"}</b>종목</span>
           <span>기준 거래일 <b>{run?.session_day ?? "대기"}</b></span>
+          {intra && <span>장중 AI 점검 <b>{cpDone}/{cpTotal}</b>{intra.market_open && intra.next_checkpoint ? ` · 다음 ${intra.next_checkpoint} NY` : ""}</span>}
           {run?.finished_at && <span>최근 실행 {dateTime(run.finished_at)}</span>}
         </div>
       </div>
@@ -546,8 +622,8 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
             <li>
               <span className="ap-step-num">4</span>
               <div>
-                <b>자동 브래킷 청산 & 악재 감시</b>
-                <p>손절(SL)·익절(TP)·트레일링 스톱·타임스톱·MDD 킬스위치 자동 집행</p>
+                <b>장중 5분 감시 &amp; 6회 AI 체크포인트</b>
+                <p>정규장 5분마다 실시간 체결·SL/TP/트레일링 스톱(토큰 0) 감시, 하루 6회 AI 점검 및 급락(-3%) 긴급 감시</p>
               </div>
             </li>
           </ol>
@@ -673,13 +749,23 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
           </div>
         </div>
 
-        {!symbolGroups.length ? <p className="hint ap-pad">
+        {!sortedSymbolGroups.length ? <p className="hint ap-pad">
           {tradeView === "live"
             ? "실시간 체결은 봇 등록 이후 다음 미국 정규장 시가(09:30 NY)부터 자동 기록됩니다. 오른쪽 '3년 백테스트'를 눌러 매매 타점과 손익을 미리 확인하세요."
             : "백테스트 매매 기록이 아직 없습니다. 상단 '백테스트 갱신'을 누르면 종목별 매수·매도 타점과 손익이 생성됩니다."}
         </p> : <>
+          <div className="ap-sort-bar">
+            <span className="hint num">총 {sortedSymbolGroups.length}종목</span>
+            <div className="ap-sort-pills" role="group" aria-label="종목 정렬">
+              {SYMBOL_SORTS.map(([key, label]) => (
+                <button key={key} type="button" aria-pressed={symbolSort === key} onClick={() => setSymbolSort(key)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="ap-sym-strip" role="group" aria-label="매매 종목 선택">
-            {symbolGroups.map(g => {
+            {sortedSymbolGroups.map(g => {
               const selected = g.symbol === activeGroup?.symbol;
               return <button key={g.symbol} type="button" className={`ap-sym-chip${selected ? " on" : ""}`}
                 aria-pressed={selected} onClick={() => { setChartSym(g.symbol); setFocusedKey(null); }}>
@@ -755,11 +841,17 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
 
             <div className="ap-studio-trades">
               <div className="ap-trades-head">
-                <b>{activeGroup.symbol} 매매 기록</b>
-                <span className="hint num">{activeGroup.trades.length}건 · 클릭 시 구간 확대</span>
+                <div>
+                  <b>{activeGroup.symbol} 매매 기록</b>
+                  <span className="hint num"> {sortedGroupTrades.length}건 · 클릭 시 확대</span>
+                </div>
+                <select className="ap-sort-select" aria-label="매매 기록 정렬" value={tradeSort}
+                  onChange={e => setTradeSort(e.target.value as TradeSort)}>
+                  {TRADE_SORTS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
               </div>
               <div className="ap-trade-list">
-                {activeGroup.trades.map((t, idx) => {
+                {sortedGroupTrades.map((t, idx) => {
                   const key = makeTradeKey(t);
                   const selected = focusedKey === key;
                   const badgeCls = t.open ? "open" : (t.exit_kind === "tp" || t.exit_kind === "trailing" ? "win" : t.exit_kind === "sl" ? "loss" : "neutral");
@@ -788,10 +880,10 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
           </div>}
 
           <details className="ap-all-trades">
-            <summary>전체 종목 매매 기록 표 ({activeTrades.length}건)</summary>
+            <summary>전체 종목 매매 기록 표 ({sortedAllTrades.length}건)</summary>
             <div className="table-wrap"><table className="table compact">
               <thead><tr>{["종목", "매수일", "매도일", "유형", "수량", "진입가", "청산/현재가", "보유일", "수수료", "손익($)", "수익률", "사유"].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
-              <tbody>{activeTrades.map((t, idx) => {
+              <tbody>{sortedAllTrades.map((t, idx) => {
                 const key = makeTradeKey(t);
                 return <tr key={`${key}-${idx}`} className="ap-click-row" onClick={() => jumpToStudio(t.symbol, key)}>
                   <th scope="row"><button type="button" className="btn ghost" onClick={e => { e.stopPropagation(); jumpToStudio(t.symbol, key); }}>{t.symbol}</button></th>
@@ -952,7 +1044,7 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
             return <tr key={d.id}>
               <td>{d.session_day}</td>
               <th scope="row">{d.symbol === "__PORTFOLIO__" ? "포트폴리오" : <button type="button" className="btn ghost" onClick={() => onPick(d.symbol)}>{d.symbol}</button>}</th>
-              <td>{AI_KIND_LABEL[d.kind]}</td>
+              <td>{formatAiKind(d.kind)}</td>
               <td><span className={`ap-ai-dec ${d.decision}`}>{AI_DEC_LABEL[d.decision] ?? d.decision}</span></td>
               <td>{d.conviction != null ? pct(d.conviction, 0, false) : "—"}</td>
               <td>{d.sl_tighten ? "적용" : "—"}</td>

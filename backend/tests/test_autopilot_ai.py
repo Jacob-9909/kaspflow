@@ -156,6 +156,50 @@ class AutopilotAITest(unittest.TestCase):
         self.assertEqual(sells[0]["symbol"], "EXITME")
         self.assertEqual(sells[0]["exit_kind"], "ai_risk")
 
+    def test_intraday_open_gate_and_watch_caching_and_params(self):
+        seen_bodies = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            seen_bodies.append(body)
+            name = body["response_format"]["json_schema"]["name"]
+            if name == "OpenGateReview":
+                content = {"action": "caution", "sl_tighten": True, "reason": "갭상승 주의", "risk_flags": ["갭"]}
+            else:
+                content = {"action": "tighten_stop", "severity": "medium", "reason": "변동성 확대", "risk_flags": ["변동성"]}
+            return httpx.Response(200, json={
+                "usage": {"prompt_tokens": 50, "completion_tokens": 30, "total_tokens": 80},
+                "choices": [{"finish_reason": "stop", "message": {"content": json.dumps(content)}}],
+            })
+
+        saved = []
+        client = ai.OpenAIAutoClient("sk-test", model="gpt-5.4-mini-2026-03-17", transport=httpx.MockTransport(handler))
+        with (
+            patch.object(ai, "_load_cached_decision", return_value=None),
+            patch.object(ai, "_save_decision", side_effect=lambda *args: saved.append(args)),
+            patch.object(client, "_used_tokens", return_value=0),
+            patch.object(client, "_record_usage", return_value=None),
+        ):
+            gate = ai.review_open_gate(
+                None, client, date(2026, 1, 5), "09:35", "ai_hybrid_leader",
+                {"symbol": "NVDA", "reason": "선별"}, 104.0, 100.0, {"recent_news": []},
+            )
+            watch = ai.watch_position_intraday(
+                None, client, date(2026, 1, 5), "10:45", "ai_hybrid_leader", "NVDA",
+                {"entry_px": "100", "stop_px": "92", "target_px": "120", "hold_days": 2},
+                {"open": 104.0, "high": 105.0, "low": 100.0, "close": 100.5},
+                {"recent_news": []}, trigger="drop_alert",
+            )
+        self.assertEqual(gate["action"], "caution")
+        self.assertEqual(gate["gap_pct"], 4.0)
+        self.assertEqual(watch["action"], "tighten_stop")
+        self.assertEqual(saved[0][4], "intraday_open:09:35")
+        self.assertEqual(saved[1][4], "intraday_alert:10:45")
+        for b in seen_bodies:
+            self.assertIn("max_completion_tokens", b)
+            self.assertNotIn("temperature", b)
+            self.assertNotIn("top_p", b)
+
 
 if __name__ == "__main__":
     unittest.main()

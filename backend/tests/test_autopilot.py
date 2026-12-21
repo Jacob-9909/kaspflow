@@ -296,6 +296,82 @@ class AutopilotTest(unittest.TestCase):
         self.assertEqual(trips[2]["hold_days"], 0)
         json.dumps(trips, allow_nan=False)
 
+    def test_intraday_open_fill_no_double_exec_and_eod_handoff(self):
+        cfg = {**ap.PRESETS["momentum_leader"]["config"], "fee_bps": 0, "slip_bps": 0}
+        state = ap.initial_state(100000)
+        state["pending_orders"] = [
+            {"symbol": "INTRA", "side": "buy", "signal_day": "2026-01-02", "sector": "Tech", "atr": 2.0, "reason": "t"},
+        ]
+        # 1) Intraday open tick fills pending buy
+        m1, o1, _ = ap.step_autopilot_intraday(
+            "momentum_leader", cfg, state, date(2026, 1, 5),
+            {"INTRA": _bar(100, 102, 99, 101)}, {"INTRA": "Tech"}, "risk_on",
+            capital=100000, spy_bar=_bar(500, 502, 499, 501), can_trade=True,
+        )
+        self.assertEqual(m1["state"]["phase"], "intraday")
+        self.assertTrue(m1["state"]["open_executed"])
+        self.assertEqual(len([o for o in o1 if o["side"] == "buy" and o["status"] == "filled"]), 1)
+        self.assertEqual(m1["state"]["pending_orders"], [])
+        self.assertEqual(m1["state"]["positions"]["INTRA"]["hold_days"], 1)
+
+        # 2) Second intraday tick must NOT re-execute buy or increment hold_days
+        m2, o2, _ = ap.step_autopilot_intraday(
+            "momentum_leader", cfg, m1["state"], date(2026, 1, 5),
+            {"INTRA": _bar(100, 103, 99, 102)}, {"INTRA": "Tech"}, "risk_on",
+            capital=100000, spy_bar=_bar(500, 503, 499, 502), can_trade=True,
+        )
+        self.assertEqual(o2, [])
+        self.assertEqual(m2["state"]["positions"]["INTRA"]["hold_days"], 1)
+
+        # 3) EOD handoff skips open fill (already_opened=True) and closes phase to 'eod'
+        m3, o3, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, m2["state"], date(2026, 1, 5),
+            {"INTRA": _bar(100, 104, 99, 103)}, {"INTRA": _feat(close=103, sma50=95)},
+            {"INTRA": "Tech"}, "risk_on", capital=100000,
+            spy_bar=_bar(500, 504, 499, 503), can_trade=True,
+            already_opened=True, corp_done=False,
+            pre_entered=set(m2["state"]["entered_today"]),
+            pre_exited=set(m2["state"]["exited_today"]),
+        )
+        self.assertEqual(m3["state"]["phase"], "eod")
+        self.assertEqual([o for o in o3 if o["side"] == "buy"], [])
+        self.assertEqual(m3["state"]["positions"]["INTRA"]["hold_days"], 1)
+        self.assertNotIn("open_executed", m3["state"])
+
+    def test_intraday_open_gate_cancel_and_ai_tighten_exit(self):
+        cfg = {**ap.PRESETS["ai_hybrid_leader"]["config"], "fee_bps": 0, "slip_bps": 0}
+        state = ap.initial_state(100000)
+        state["pending_orders"] = [
+            {"symbol": "CXL", "side": "buy", "signal_day": "2026-01-02", "sector": "Tech", "atr": 2.0, "reason": "t"},
+        ]
+        for sym in ("TIGHT", "OUT"):
+            state["positions"][sym] = {
+                "qty": 50, "cost_basis": "5000", "avg_cost": "100", "entry_px": "100",
+                "entry_atr": "2", "entry_day": "2026-01-02", "hold_days": 2, "high": "102",
+                "close": "101", "market_value": "5050", "stop_px": "95", "target_px": "125",
+                "trailing_px": None, "sector": "Tech", "entry_reason": "t", "thesis": "t", "invalidation": "", "score_detail": {},
+            }
+        m1, o1, _ = ap.step_autopilot_intraday(
+            "ai_hybrid_leader", cfg, state, date(2026, 1, 5),
+            {"CXL": _bar(90, 91, 89, 90), "TIGHT": _bar(101, 102, 100, 101), "OUT": _bar(96, 97, 95.5, 96)},
+            {"CXL": "Tech", "TIGHT": "Tech", "OUT": "Tech"}, "risk_on",
+            capital=100000, spy_bar=_bar(500, 501, 499, 500),
+            open_gate_reviews={"CXL": {"action": "cancel", "sl_tighten": False, "reason": "가이던스 하향"}},
+            ai_watches={
+                "TIGHT": {"action": "tighten_stop", "severity": "medium", "reason": "변동성 확대"},
+                "OUT": {"action": "exit", "severity": "high", "reason": "SEC 조사 속보"},
+            },
+            can_trade=True,
+        )
+        skipped = [o for o in o1 if o["symbol"] == "CXL" and o["status"] == "skipped"]
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("AI 개장 보류", skipped[0]["reason"])
+        self.assertAlmostEqual(float(m1["state"]["positions"]["TIGHT"]["trailing_px"]), 98.6, places=2)
+        exits = [o for o in o1 if o["symbol"] == "OUT" and o["side"] == "sell"]
+        self.assertEqual(len(exits), 1)
+        self.assertEqual(exits[0]["exit_kind"], "ai_risk")
+        self.assertEqual(exits[0]["fill_px"], 96.0)
+
 
 if __name__ == "__main__":
     unittest.main()

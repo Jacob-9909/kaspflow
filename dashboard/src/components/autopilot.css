@@ -25,6 +25,12 @@
 .ap-regime.risk_on { color: var(--up); background: var(--up-bg); }
 .ap-regime.caution { color: var(--hold); background: var(--hold-bg); }
 .ap-regime.risk_off { color: var(--down); background: var(--down-bg); }
+.ap-session {
+  display: inline-flex; align-items: center; padding: 3px 9px;
+  border-radius: var(--r-pill); font-size: var(--fs-caption); font-weight: 600;
+  background: var(--surface-2); color: var(--text-muted);
+}
+.ap-session.open { color: var(--accent); background: color-mix(in oklab, var(--accent) var(--tint), var(--surface)); }
 
 .ap-token-box { display: grid; gap: 4px; min-width: 210px; padding: 6px var(--s3); border-radius: var(--r-md); background: var(--surface-2); font-size: var(--fs-caption); }
 .ap-token-top { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
@@ -123,6 +129,18 @@
 
 /* 종목별 매매 차트 & 거래 손익 스튜디오 */
 .ap-studio { display: grid; gap: var(--s3); scroll-margin-top: var(--s6); }
+.ap-sort-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
+.ap-sort-pills { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--surface-2); border-radius: var(--r-md); }
+.ap-sort-pills button {
+  border: 0; background: transparent; padding: 3px var(--s2); border-radius: var(--r-sm);
+  color: var(--text-muted); font-size: var(--fs-caption); font-weight: 600; cursor: pointer;
+}
+.ap-sort-pills button:hover { color: var(--text); }
+.ap-sort-pills button[aria-pressed="true"] { background: var(--thumb); color: var(--text); box-shadow: var(--shadow-low); font-weight: 700; }
+.ap-sort-select {
+  background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-sm);
+  color: var(--text); font-size: var(--fs-caption); padding: 3px var(--s2); min-height: 28px; cursor: pointer;
+}
 .ap-sym-strip {
   display: flex; gap: var(--s2); overflow-x: auto; padding-bottom: var(--s1);
   scrollbar-width: thin;
@@ -167,7 +185,7 @@
 .ap-td-pnl strong { font-size: var(--fs-lead); }
 
 .ap-studio-trades { display: grid; gap: var(--s2); min-width: 0; border-top: 1px solid var(--border); padding-top: var(--s3); }
-.ap-trades-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); }
+.ap-trades-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
 .ap-trades-head b { font-size: var(--fs-sm); font-weight: 700; }
 .ap-trade-list { display: grid; max-height: 440px; overflow-y: auto; scrollbar-width: thin; }
 .ap-trade-row {
@@ -282,9 +300,9 @@
 .ap-mini-bar i { display: block; height: 100%; background: var(--accent); }
 
 .ap-ai-dec { display: inline-block; padding: 1px 7px; border-radius: var(--r-xs); font-size: var(--fs-caption); font-weight: 700; background: var(--surface-2); }
-.ap-ai-dec.approve, .ap-ai-dec.select { color: var(--g-a); background: color-mix(in oklab, var(--g-a) var(--tint), var(--surface)); }
+.ap-ai-dec.approve, .ap-ai-dec.select, .ap-ai-dec.execute { color: var(--g-a); background: color-mix(in oklab, var(--g-a) var(--tint), var(--surface)); }
 .ap-ai-dec.caution, .ap-ai-dec.tighten_stop { color: var(--hold); background: var(--hold-bg); }
-.ap-ai-dec.veto, .ap-ai-dec.exit { color: var(--down); background: var(--down-bg); }
+.ap-ai-dec.veto, .ap-ai-dec.exit, .ap-ai-dec.cancel { color: var(--down); background: var(--down-bg); }
 
 /* 반응형 */
 @media (max-width: 1080px) {

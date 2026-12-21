@@ -17,7 +17,7 @@ import asyncio
 import logging
 import math
 import threading
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -125,6 +125,9 @@ MIN_PRICE = 5.0
 BACKTEST_MAX_SYMS = 60
 BACKTEST_DAYS = 756
 BACKTEST_EVERY_DAYS = 7
+INTRADAY_CHECKPOINTS = ("09:35", "10:45", "11:55", "13:05", "14:15", "15:25")
+INTRADAY_DROP_ALERT_PCT = -3.0
+INTRADAY_ALERT_COOLDOWN_MIN = 60
 
 PRESETS: dict[str, dict[str, Any]] = {
     "momentum_leader": {
@@ -186,7 +189,16 @@ PRESETS: dict[str, dict[str, Any]] = {
 }
 
 _lock = threading.Lock()
-_state_info: dict[str, Any] = {"running": False, "last_run": None, "last_error": None}
+_state_info: dict[str, Any] = {
+    "running": False,
+    "last_run": None,
+    "last_error": None,
+    "last_intraday_run": None,
+    "market_open": False,
+    "intraday_session": None,
+    "completed_checkpoints": [],
+    "next_checkpoint": INTRADAY_CHECKPOINTS[0],
+}
 
 
 def configure(db_getter):
@@ -448,6 +460,10 @@ def step_autopilot_day(
     ai_overlay: dict[str, Any] | None = None,
     can_trade: bool = True,
     allow_rebalance: bool = True,
+    already_opened: bool = False,
+    corp_done: bool = False,
+    pre_entered: set[str] | None = None,
+    pre_exited: set[str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
     """단일 거래일 완전 자동 정산 (순수 함수). (mark, orders, kill_reason) 반환."""
     fundamentals_map = fundamentals_map or {}
@@ -516,7 +532,7 @@ def step_autopilot_day(
         op = _d(b["open"])
         split_f = float(b.get("split") or 0.0)
         div_f = float(b.get("dividend") or 0.0)
-        if split_f > 0:
+        if split_f > 0 and not corp_done:
             ratio = _d(split_f)
             pos = positions[s]
             old_qty = int(pos["qty"])
@@ -556,15 +572,14 @@ def step_autopilot_day(
                 "pnl": _f(amount, 2), "pnl_pct": None, "reason": f"배당금 주당 ${div_f:.4f}", "score_detail": None,
             })
 
-    # Step B: 전일 확정 시가 주문 (sell 먼저 -> buy)
-    exited_today: set[str] = set()
-    entered_today: set[str] = set()
-    if can_trade:
-        if spy_open is None and spy_bar is not None and spy_bar["open"] > 0:
-            spy_open = _d(spy_bar["open"])
-        if qqq_open is None and qqq_bar is not None and qqq_bar["open"] > 0:
-            qqq_open = _d(qqq_bar["open"])
-
+    # Step B: 전일 확정 시가 주문 (sell 먼저 -> buy) — 장중 이미 체결했으면 건너뛰고 상태만 이어받는다
+    exited_today: set[str] = set(pre_exited or ())
+    entered_today: set[str] = set(pre_entered or ())
+    if can_trade and spy_open is None and spy_bar is not None and spy_bar["open"] > 0:
+        spy_open = _d(spy_bar["open"])
+    if can_trade and qqq_open is None and qqq_bar is not None and qqq_bar["open"] > 0:
+        qqq_open = _d(qqq_bar["open"])
+    if can_trade and not already_opened:
         for o in pending_in:
             if o["side"] != "sell":
                 continue
@@ -863,6 +878,7 @@ def step_autopilot_day(
                 slots -= 1
 
     new_state = {
+        "phase": "eod",
         "cash": str(cash),
         "positions": positions,
         "pending_orders": pending_out,
@@ -871,6 +887,333 @@ def step_autopilot_day(
         "spy_open": str(spy_open) if spy_open is not None else None,
         "qqq_open": str(qqq_open) if qqq_open is not None else None,
         "closes": closes_out,
+    }
+    mark = {
+        "day": day,
+        "equity": equity,
+        "cash": cash,
+        "spy_return": spy_ret,
+        "qqq_return": qqq_ret,
+        "drawdown": round(drawdown, 6),
+        "regime": regime,
+        "state": new_state,
+    }
+    return mark, orders, kill_reason
+
+
+def step_autopilot_intraday(
+    preset_key: str,
+    config: dict[str, Any],
+    prior_state: dict[str, Any] | None,
+    day: date,
+    intraday_bars: dict[str, dict[str, float]],
+    sectors: dict[str, str],
+    regime: str,
+    *,
+    capital: float = 100000.0,
+    spy_bar: dict[str, float] | None = None,
+    qqq_bar: dict[str, float] | None = None,
+    open_gate_reviews: dict[str, dict[str, Any]] | None = None,
+    ai_watches: dict[str, dict[str, Any]] | None = None,
+    can_trade: bool = True,
+    now_iso: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], str | None]:
+    """장중 5분 실시간 시가 체결·브래킷 청산·AI 개장/감시 즉시 반영 (순수 함수)."""
+    st = initial_state(capital) if prior_state is None else dict(prior_state)
+    day_str = day.isoformat()
+    same_intraday = st.get("phase") == "intraday" and st.get("intraday_day") == day_str
+
+    cash = _d(st["cash"])
+    peak_equity = _d(st.get("peak_equity", capital))
+    positions: dict[str, dict[str, Any]] = {s: dict(p) for s, p in st.get("positions", {}).items()}
+    pending_in: list[dict[str, Any]] = [dict(o) for o in st.get("pending_orders", [])]
+    spy_open = _d(st["spy_open"]) if st.get("spy_open") is not None else None
+    qqq_open = _d(st["qqq_open"]) if st.get("qqq_open") is not None else None
+    prev_closes: dict[str, str] = dict(st.get("closes") or {})
+    top_candidates = list(st.get("top_candidates") or [])
+
+    open_executed = bool(st.get("open_executed")) if same_intraday else False
+    corp_split_done = bool(st.get("corp_split_done")) if same_intraday else False
+    entered_today: set[str] = set(st.get("entered_today") or []) if same_intraday else set()
+    exited_today: set[str] = set(st.get("exited_today") or []) if same_intraday else set()
+    checkpoints_done: list[str] = list(st.get("intraday_checkpoints_done") or []) if same_intraday else []
+    ai_alert_ts: dict[str, str] = dict(st.get("ai_alert_ts") or {}) if same_intraday else {}
+
+    fee_rate = _d(config.get("fee_bps", 5.0)) / Decimal(10_000)
+    slip_rate = _d(config.get("slip_bps", 5.0)) / Decimal(10_000)
+    max_pos = int(config.get("max_positions", 5))
+    max_per_sector = int(config.get("max_per_sector", 2))
+    max_weight_pct = _d(config.get("max_weight_pct", 25.0))
+    risk_pct = _d(config.get("risk_per_trade_pct", 1.5))
+    sl_atr_mult = float(config.get("sl_atr_mult", 2.5))
+    sl_hard_pct = float(config.get("sl_hard_pct", 8.0))
+    tp_atr_mult = float(config.get("tp_atr_mult", 5.0))
+    tp_hard_pct = float(config.get("tp_hard_pct", 25.0))
+    max_dd = config.get("max_drawdown_pct")
+
+    open_gate_reviews = open_gate_reviews or {}
+    ai_watches = ai_watches or {}
+    orders: list[dict[str, Any]] = []
+    pending_out: list[dict[str, Any]] = list(pending_in)
+
+    def _close_pos(sym: str, raw_px: Decimal, signal_day: str, exit_kind: str, reason: str, open_px: Decimal):
+        nonlocal cash
+        pos = positions.pop(sym)
+        q = int(pos["qty"])
+        fill_px = raw_px * (Decimal(1) - slip_rate)
+        gross = Decimal(q) * fill_px
+        fee = gross * fee_rate
+        proceeds = gross - fee
+        cost_basis = _d(pos["cost_basis"])
+        pnl = proceeds - cost_basis
+        pnl_pct = float(pnl / cost_basis) if cost_basis > 0 else 0.0
+        cash += proceeds
+        orders.append({
+            "signal_day": signal_day,
+            "fill_day": day_str,
+            "symbol": sym,
+            "side": "sell",
+            "exit_kind": exit_kind,
+            "status": "filled",
+            "qty": q,
+            "open_px": _f(open_px, 4),
+            "fill_px": _f(fill_px, 4),
+            "fee": _f(fee, 4),
+            "pnl": _f(pnl, 2),
+            "pnl_pct": _f(pnl_pct, 6),
+            "reason": reason,
+            "score_detail": pos.get("score_detail"),
+        })
+
+    if can_trade and spy_open is None and spy_bar is not None and spy_bar["open"] > 0:
+        spy_open = _d(spy_bar["open"])
+    if can_trade and qqq_open is None and qqq_bar is not None and qqq_bar["open"] > 0:
+        qqq_open = _d(qqq_bar["open"])
+
+    # Step I-1: 개장 1회 시가 체결 (sell -> buy, AI Open Gate 반영)
+    if can_trade and not open_executed:
+        pending_ready = any(o["symbol"] in intraday_bars for o in pending_in)
+        if not pending_in and spy_bar is not None:
+            open_executed = True
+            pending_out = []
+        elif pending_in and (pending_ready or spy_bar is not None):
+            for o in pending_in:
+                if o["side"] != "sell":
+                    continue
+                s = o["symbol"]
+                if s not in positions or s not in intraday_bars:
+                    continue
+                op = _d(intraday_bars[s]["open"])
+                _close_pos(s, op, o["signal_day"], o.get("exit_kind") or "signal", o.get("reason", "신호 청산"), op)
+                exited_today.add(s)
+
+            open_equity = cash + sum(
+                Decimal(int(p["qty"])) * _d(intraday_bars[s]["open"] if s in intraday_bars else p.get("close", p["entry_px"]))
+                for s, p in positions.items()
+            )
+            eff_max_pos = max_pos
+            if preset_key in ("momentum_leader", "ai_hybrid_leader") and regime == "risk_off":
+                eff_max_pos = 0
+            elif preset_key in ("pullback_swing", "quality_compounder") and regime == "risk_off":
+                eff_max_pos = max(1, max_pos // 2)
+
+            sector_counts: dict[str, int] = {}
+            for p in positions.values():
+                sec = p.get("sector", "Other")
+                sector_counts[sec] = sector_counts.get(sec, 0) + 1
+
+            for o in pending_in:
+                if o["side"] != "buy":
+                    continue
+                s = o["symbol"]
+                if s in positions or s in exited_today or s not in intraday_bars:
+                    continue
+                op = _d(intraday_bars[s]["open"])
+                gate = open_gate_reviews.get(s)
+                if gate and gate.get("action") == "cancel":
+                    orders.append({
+                        "signal_day": o["signal_day"], "fill_day": day_str, "symbol": s, "side": "buy",
+                        "exit_kind": None, "status": "skipped", "qty": 0,
+                        "open_px": _f(op, 4), "fill_px": None, "fee": 0.0, "pnl": None, "pnl_pct": None,
+                        "reason": f"AI 개장 보류: {gate.get('reason', '')}"[:240],
+                        "score_detail": o.get("score_detail"),
+                    })
+                    continue
+
+                sec = o.get("sector") or sectors.get(s, "Other")
+                if len(positions) >= eff_max_pos:
+                    continue
+                if preset_key != "defensive_rotation" or regime != "risk_off":
+                    if sector_counts.get(sec, 0) >= max_per_sector:
+                        continue
+
+                atr_val = float(o.get("atr") or 0.0)
+                if atr_val <= 0:
+                    atr_val = float(op) * 0.025
+                sl_tight = bool(o.get("sl_tighten")) or bool(gate and (gate.get("sl_tighten") or gate.get("action") == "caution"))
+                eff_sl_mult = sl_atr_mult * (0.8 if sl_tight else 1.0)
+                eff_sl_hard = sl_hard_pct * (0.8 if sl_tight else 1.0)
+                sl_dist = min(eff_sl_mult * atr_val, float(op) * eff_sl_hard / 100.0)
+                sl_dist = max(sl_dist, float(op) * 0.015)
+                tp_dist = min(tp_atr_mult * atr_val, float(op) * tp_hard_pct / 100.0)
+                stop_px = max(Decimal("0.01"), op - _d(sl_dist))
+                target_px = op + _d(tp_dist)
+
+                fill_px = op * (Decimal(1) + slip_rate)
+                unit = fill_px * (Decimal(1) + fee_rate)
+                conv = o.get("conviction")
+                conv_mult = _d(0.5 + 0.65 * max(0.0, min(1.0, float(conv)))) if conv is not None else Decimal(1)
+                risk_budget = open_equity * risk_pct * conv_mult / Decimal(100)
+                risk_shares = int(risk_budget // _d(sl_dist))
+                max_wt_budget = min(cash, open_equity * max_weight_pct / Decimal(100))
+                weight_shares = int(max_wt_budget // unit)
+                qty = min(risk_shares, weight_shares)
+                if qty < 1:
+                    orders.append({
+                        "signal_day": o["signal_day"], "fill_day": day_str, "symbol": s, "side": "buy",
+                        "exit_kind": None, "status": "skipped", "qty": 0,
+                        "open_px": _f(op, 4), "fill_px": None, "fee": 0.0, "pnl": None, "pnl_pct": None,
+                        "reason": "현금/비중 한도 부족", "score_detail": o.get("score_detail"),
+                    })
+                    continue
+
+                gross = Decimal(qty) * fill_px
+                fee = gross * fee_rate
+                cost = gross + fee
+                cash -= cost
+                reason = o.get("reason", "자동 선정 진입")
+                if gate and gate.get("action") == "caution":
+                    reason = f"{reason} (개장 주의·손절 강화)"[:240]
+                positions[s] = {
+                    "qty": qty,
+                    "cost_basis": str(cost),
+                    "avg_cost": str(cost / Decimal(qty)),
+                    "entry_px": str(op),
+                    "entry_atr": str(_d(atr_val)),
+                    "entry_day": day_str,
+                    "hold_days": 1,
+                    "high": str(op),
+                    "close": str(op),
+                    "market_value": str(Decimal(qty) * op),
+                    "stop_px": str(stop_px),
+                    "target_px": str(target_px),
+                    "trailing_px": None,
+                    "sector": sec,
+                    "entry_reason": reason,
+                    "thesis": o.get("thesis") or reason,
+                    "invalidation": o.get("invalidation") or "",
+                    "score_detail": o.get("score_detail"),
+                }
+                sector_counts[sec] = sector_counts.get(sec, 0) + 1
+                entered_today.add(s)
+                orders.append({
+                    "signal_day": o["signal_day"], "fill_day": day_str, "symbol": s, "side": "buy",
+                    "exit_kind": None, "status": "filled", "qty": qty,
+                    "open_px": _f(op, 4), "fill_px": _f(fill_px, 4), "fee": _f(fee, 4),
+                    "pnl": None, "pnl_pct": None,
+                    "reason": reason, "score_detail": o.get("score_detail"),
+                })
+            open_executed = True
+            pending_out = []
+
+    # Step I-2: 장중 브래킷 실시간 감시 (SL / TP / Trailing Stop)
+    if can_trade:
+        for s in list(positions):
+            b = intraday_bars.get(s)
+            if not b:
+                continue
+            pos = positions[s]
+            op, hi, lo = _d(b["open"]), _d(b["high"]), _d(b["low"])
+            base_stop = _d(pos["stop_px"])
+            trail_val = _d(pos["trailing_px"]) if pos.get("trailing_px") is not None else None
+            if trail_val is not None and trail_val >= base_stop:
+                eff_stop, eff_kind = trail_val, "trailing"
+                stop_label = f"트레일링 스톱 도달 (${float(eff_stop):.2f})"
+            else:
+                eff_stop, eff_kind = base_stop, "sl"
+                stop_label = f"손절가(SL) 도달 (${float(eff_stop):.2f})"
+            target_px = _d(pos["target_px"])
+
+            if s not in entered_today and op <= eff_stop:
+                _close_pos(s, op, day_str, eff_kind, f"시가 갭 {stop_label}", op)
+                exited_today.add(s)
+            elif s not in entered_today and op >= target_px:
+                _close_pos(s, op, day_str, "tp", f"시가 갭 익절가(TP) 도달 (${float(target_px):.2f})", op)
+                exited_today.add(s)
+            elif lo <= eff_stop and hi >= target_px:
+                _close_pos(s, eff_stop, day_str, eff_kind, f"동시 도달(보수적) {stop_label}", op)
+                exited_today.add(s)
+            elif lo <= eff_stop:
+                _close_pos(s, eff_stop, day_str, eff_kind, stop_label, op)
+                exited_today.add(s)
+            elif hi >= target_px:
+                _close_pos(s, target_px, day_str, "tp", f"익절가(TP) 도달 (${float(target_px):.2f})", op)
+                exited_today.add(s)
+
+    # Step I-3: 장중 AI 보유 감시 즉시 반영 (exit -> 현재가 청산, tighten_stop -> 추적 손절 즉시 상향)
+    if can_trade and ai_watches:
+        for s in list(positions):
+            watch = ai_watches.get(s)
+            b = intraday_bars.get(s)
+            if not watch or not b:
+                continue
+            action = watch.get("action")
+            cl = _d(b["close"])
+            op = _d(b["open"])
+            if action == "exit":
+                _close_pos(s, cl, day_str, "ai_risk", f"AI 장중 리스크 청산: {watch.get('reason', '')}"[:240], op)
+                exited_today.add(s)
+            elif action == "tighten_stop":
+                pos = positions[s]
+                entry_atr_f = float(pos["entry_atr"])
+                tight_px = max(float(cl) - 1.2 * entry_atr_f, float(pos["stop_px"]))
+                prev_trail = float(pos["trailing_px"]) if pos.get("trailing_px") is not None else 0.0
+                pos["trailing_px"] = str(_d(round(max(prev_trail, tight_px), 4)))
+
+    # Step I-4: 실시간 평가 & 킬스위치 점검 (hold_days는 EOD에서만 증가)
+    invested = Decimal(0)
+    for s, pos in positions.items():
+        b = intraday_bars.get(s)
+        if b:
+            cl = _d(b["close"])
+            hi = _d(b["high"])
+            pos["high"] = str(max(_d(pos["high"]), hi))
+            pos["close"] = str(cl)
+        else:
+            cl = _d(pos["close"])
+        mv = Decimal(int(pos["qty"])) * cl
+        pos["market_value"] = str(mv)
+        invested += mv
+
+    equity = cash + invested
+    peak_equity = max(peak_equity, equity)
+    drawdown = float(equity / peak_equity - Decimal(1)) if peak_equity > 0 else 0.0
+    spy_ret = round(float(_d(spy_bar["close"]) / spy_open - Decimal(1)), 6) if (spy_open and spy_bar and spy_bar["close"] > 0) else None
+    qqq_ret = round(float(_d(qqq_bar["close"]) / qqq_open - Decimal(1)), 6) if (qqq_open and qqq_bar and qqq_bar["close"] > 0) else None
+
+    kill_reason: str | None = None
+    if max_dd is not None and drawdown <= -float(max_dd) / 100.0:
+        kill_reason = f"포트폴리오 최대 낙폭 한도 초과 ({drawdown * 100:.2f}% <= -{float(max_dd):g}%)"
+        pending_out = []
+
+    new_state = {
+        "phase": "intraday",
+        "intraday_day": day_str,
+        "intraday_updated_at": now_iso or datetime.now(timezone.utc).isoformat(),
+        "open_executed": open_executed,
+        "corp_split_done": corp_split_done,
+        "entered_today": sorted(entered_today),
+        "exited_today": sorted(exited_today),
+        "intraday_checkpoints_done": checkpoints_done,
+        "ai_alert_ts": ai_alert_ts,
+        "cash": str(cash),
+        "positions": positions,
+        "pending_orders": pending_out,
+        "top_candidates": top_candidates,
+        "peak_equity": str(peak_equity),
+        "spy_open": str(spy_open) if spy_open is not None else None,
+        "qqq_open": str(qqq_open) if qqq_open is not None else None,
+        "closes": prev_closes,
     }
     mark = {
         "day": day,
@@ -1424,7 +1767,8 @@ def run_daily_cycle(db) -> dict[str, Any]:
                     "SELECT day, state FROM stock.autopilot_mark WHERE bot_id=%s ORDER BY day DESC LIMIT 1", (bid,),
                 ).fetchone()
             prev_day, prev_state = (prev_row[0], prev_row[1]) if prev_row else (None, None)
-            if prev_day == last:
+            prev_phase = (prev_state or {}).get("phase", "eod") if prev_state else "eod"
+            if prev_day == last and prev_phase == "eod":
                 continue
             started: datetime = bot["started"]
             start_day = prev_day
@@ -1435,7 +1779,10 @@ def run_daily_cycle(db) -> dict[str, Any]:
                     sess = scanner.CALENDAR.previous_session(sess)
                 start_day = sess.date()
             sessions = scanner.CALENDAR.sessions_in_range(start_day, last)
-            todo_days = [s.date() for s in sessions if prev_day is None or s.date() > prev_day]
+            todo_days = [
+                s.date() for s in sessions
+                if prev_day is None or s.date() > prev_day or (s.date() == prev_day and prev_phase == "intraday")
+            ]
             if not todo_days:
                 continue
 
@@ -1481,11 +1828,16 @@ def run_daily_cycle(db) -> dict[str, Any]:
                             allow_rebalance = False
                     else:
                         allow_rebalance = False
+                is_handoff = prev_day is not None and d == prev_day and prev_phase == "intraday"
                 mark, d_orders, kill_reason = step_autopilot_day(
                     bot["key"], bot["config"], state, d, exec_bars, day_feats, sectors, day_regime,
                     capital=bot["capital"], spy_bar=spy_bar, qqq_bar=qqq_bar,
                     fundamentals_map=fundamentals_map, ai_overlay=ai_overlay,
                     can_trade=can_trade, allow_rebalance=allow_rebalance,
+                    already_opened=bool(is_handoff and (state or {}).get("open_executed")),
+                    corp_done=bool(is_handoff and (state or {}).get("corp_split_done")),
+                    pre_entered=set((state or {}).get("entered_today") or ()) if is_handoff else None,
+                    pre_exited=set((state or {}).get("exited_today") or ()) if is_handoff else None,
                 )
                 new_marks.append(mark)
                 bot_orders.extend(d_orders)
@@ -1498,7 +1850,12 @@ def run_daily_cycle(db) -> dict[str, Any]:
                 for m in new_marks:
                     c.execute(
                         """INSERT INTO stock.autopilot_mark(bot_id, day, equity, cash, spy_return, qqq_return, drawdown, regime, state)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (bot_id, day) DO NOTHING""",
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        ON CONFLICT (bot_id, day) DO UPDATE SET
+                            equity=EXCLUDED.equity, cash=EXCLUDED.cash,
+                            spy_return=EXCLUDED.spy_return, qqq_return=EXCLUDED.qqq_return,
+                            drawdown=EXCLUDED.drawdown, regime=EXCLUDED.regime, state=EXCLUDED.state
+                        WHERE (stock.autopilot_mark.state->>'phase') IS DISTINCT FROM 'eod'""",
                         (bid, m["day"], m["equity"], m["cash"], m["spy_return"], m["qqq_return"],
                          m["drawdown"], m["regime"], Jsonb(m["state"])),
                     )
@@ -1566,12 +1923,334 @@ def run_daily_cycle(db) -> dict[str, Any]:
         _lock.release()
 
 
+def _fetch_intraday_agg(symbol: str, today: date, now_utc: datetime) -> dict[str, float] | None:
+    import scanner
+
+    try:
+        df = scanner._minutes(symbol, pd.Timestamp(now_utc), period="2d")
+        if df is None or df.empty:
+            return None
+        ny_idx = df.index.tz_convert(NY)
+        sub = df.loc[ny_idx.date == today]
+        if sub.empty:
+            return None
+        return {
+            "open": float(sub["Open"].iloc[0]),
+            "high": float(sub["High"].max()),
+            "low": float(sub["Low"].min()),
+            "close": float(sub["Close"].iloc[-1]),
+        }
+    except Exception:
+        log.warning("장중 5분봉 조회 실패: %s", symbol)
+        return None
+
+
+def _apply_intraday_split_if_needed(
+    symbol: str, pos: dict[str, Any], open_px: float, prev_close: float | None, today: date,
+) -> tuple[float, float] | None:
+    """개장 시가가 전일 종가 대비 40% 이상 급락했을 때만 당일 액면분할 여부를 확인한다."""
+    if not prev_close or prev_close <= 0 or open_px > 0.6 * prev_close:
+        return None
+    try:
+        import yfinance as yf
+        splits = yf.Ticker(symbol).splits
+        if splits is None or splits.empty:
+            return None
+        idx_dates = splits.index.tz_convert(NY).date if splits.index.tz is not None else splits.index.date
+        hit = splits.loc[idx_dates == today]
+        if hit.empty:
+            return None
+        split_f = float(hit.iloc[-1])
+        if split_f <= 0 or split_f == 1.0:
+            return None
+        ratio = _d(split_f)
+        old_qty = int(pos["qty"])
+        exact = Decimal(old_qty) * ratio
+        new_qty = int(exact)
+        cash_in_lieu = float((exact - new_qty) * _d(open_px))
+        if new_qty > 0:
+            old_cost = _d(pos["cost_basis"])
+            basis_kept = old_cost * (Decimal(new_qty) / exact)
+            pos["qty"] = new_qty
+            pos["cost_basis"] = str(basis_kept)
+            pos["avg_cost"] = str(basis_kept / new_qty)
+            pos["entry_px"] = str(_d(pos["entry_px"]) / ratio)
+            pos["entry_atr"] = str(_d(pos["entry_atr"]) / ratio)
+            pos["high"] = str(_d(pos["high"]) / ratio)
+            pos["stop_px"] = str(_d(pos["stop_px"]) / ratio)
+            pos["target_px"] = str(_d(pos["target_px"]) / ratio)
+            if pos.get("trailing_px") is not None:
+                pos["trailing_px"] = str(_d(pos["trailing_px"]) / ratio)
+        return split_f, cash_in_lieu
+    except Exception:
+        log.warning("장중 액면분할 확인 실패: %s", symbol)
+        return None
+
+
+def _next_checkpoint(now_ny: datetime) -> str | None:
+    hhmm = now_ny.strftime("%H:%M")
+    for cp in INTRADAY_CHECKPOINTS:
+        if hhmm < cp:
+            return cp
+    return None
+
+
+def run_intraday_cycle(db) -> dict[str, Any]:
+    """미국 정규장 중 5분 주기 실시간 시가 체결·브래킷 감시(토큰 0) + 6회 AI 체크포인트 + 급락 긴급 감시."""
+    import scanner
+
+    now_utc = datetime.now(timezone.utc)
+    now_ny = now_utc.astimezone(NY)
+    today = now_ny.date()
+    try:
+        is_sess = bool(scanner.CALENDAR.is_session(today))
+    except Exception:
+        is_sess = False
+    if not is_sess:
+        _state_info.update(market_open=False, next_checkpoint=INTRADAY_CHECKPOINTS[0])
+        return {"skipped": True, "reason": "휴장일"}
+
+    sess_open = scanner.CALENDAR.session_open(today).to_pydatetime()
+    sess_close = scanner.CALENDAR.session_close(today).to_pydatetime()
+    open_ready = sess_open + timedelta(minutes=5)
+    market_open = open_ready <= now_utc < sess_close
+    _state_info.update(
+        market_open=market_open,
+        intraday_session=today.isoformat(),
+        next_checkpoint=_next_checkpoint(now_ny) if market_open else INTRADAY_CHECKPOINTS[0],
+    )
+    if not market_open:
+        return {"skipped": True, "reason": "장외 시간"}
+
+    if not _lock.acquire(blocking=False):
+        return {"skipped": True, "reason": "이미 실행 중"}
+
+    _state_info["running"] = True
+    orders_filled = 0
+    ai_calls = 0
+    try:
+        with db.pool.connection() as c:
+            bot_rows = c.execute(f"SELECT {_BOT_COLS} FROM stock.autopilot_bot WHERE status='active' ORDER BY id").fetchall()
+            bots = [_bot_row(r) for r in bot_rows]
+            if not bots:
+                return {"skipped": True, "reason": "활성 봇 없음"}
+            latest_marks: dict[int, tuple[date, str, dict[str, Any]]] = {}
+            needed_syms: set[str] = set(BENCHMARKS)
+            for b in bots:
+                pm = c.execute(
+                    "SELECT day, regime, state FROM stock.autopilot_mark WHERE bot_id=%s ORDER BY day DESC LIMIT 1",
+                    (b["id"],),
+                ).fetchone()
+                if not pm or not pm[2]:
+                    continue
+                if pm[0] == today and pm[2].get("phase") == "eod":
+                    continue
+                latest_marks[b["id"]] = (pm[0], pm[1], pm[2])
+                needed_syms.update((pm[2].get("positions") or {}).keys())
+                needed_syms.update(o["symbol"] for o in (pm[2].get("pending_orders") or []))
+
+        if not latest_marks:
+            return {"skipped": True, "reason": "오늘 정산 대상 봇 없음"}
+
+        bars: dict[str, dict[str, float]] = {}
+        for sym in sorted(needed_syms):
+            agg = _fetch_intraday_agg(sym, today, now_utc)
+            if agg:
+                bars[sym] = agg
+
+        if not bars:
+            return {"skipped": True, "reason": "장중 5분봉 수신 대기"}
+
+        spy_bar = bars.get("SPY")
+        qqq_bar = bars.get("QQQ")
+        sectors = {**CORE_UNIVERSE, **DEFENSIVE_ETFS}
+
+        import autopilot_ai
+        ai_client = autopilot_ai.OpenAIAutoClient.from_env()
+        hhmm = now_ny.strftime("%H:%M")
+        due_slots = [cp for cp in INTRADAY_CHECKPOINTS if hhmm >= cp]
+
+        for bot in bots:
+            bid = bot["id"]
+            if bid not in latest_marks:
+                continue
+            prev_day, prev_regime, raw_state = latest_marks[bid]
+            state = dict(raw_state)
+            same_day = state.get("phase") == "intraday" and state.get("intraday_day") == today.isoformat()
+            done_cps = list(state.get("intraday_checkpoints_done") or []) if same_day else []
+            alert_ts = dict(state.get("ai_alert_ts") or {}) if same_day else {}
+            prev_closes = state.get("closes") or {}
+            can_trade = sess_open > bot["started"]
+
+            # 보유 종목 개장 급락 시 액면분할 확인
+            split_orders: list[dict[str, Any]] = []
+            corp_split_done = bool(state.get("corp_split_done")) if same_day else False
+            if not corp_split_done and state.get("positions"):
+                pos_copy = {s: dict(p) for s, p in state["positions"].items()}
+                cash_dec = _d(state["cash"])
+                for s in list(pos_copy):
+                    b_bar = bars.get(s)
+                    if not b_bar:
+                        continue
+                    prev_c = _finite(prev_closes.get(s))
+                    res = _apply_intraday_split_if_needed(s, pos_copy[s], b_bar["open"], prev_c, today)
+                    if res:
+                        split_f, cash_in_lieu = res
+                        cash_dec += _d(cash_in_lieu)
+                        corp_split_done = True
+                        split_orders.append({
+                            "signal_day": today.isoformat(), "fill_day": today.isoformat(),
+                            "symbol": s, "side": "split", "exit_kind": None, "status": "filled",
+                            "qty": 0, "open_px": _f(b_bar["open"], 4), "fill_px": _f(b_bar["open"], 4),
+                            "fee": 0.0, "pnl": _f(cash_in_lieu, 2), "pnl_pct": None,
+                            "reason": f"장중 액면분할 {split_f:g}:1 반영", "score_detail": None,
+                        })
+                if split_orders:
+                    state["positions"] = pos_copy
+                    state["cash"] = str(cash_dec)
+                    state["corp_split_done"] = True
+
+            # AI 체크포인트 + 급락(-3%) 긴급 감시 (AI 봇 한정)
+            open_gate_reviews: dict[str, dict[str, Any]] = {}
+            ai_watches: dict[str, dict[str, Any]] = {}
+            bot_warning = bot["warning"]
+            if bool(bot["config"].get("use_ai")) and ai_client.enabled:
+                pending_buys = [o for o in (state.get("pending_orders") or []) if o.get("side") == "buy"]
+                positions = state.get("positions") or {}
+                pending_due = [cp for cp in due_slots if cp not in done_cps]
+                if pending_due:
+                    active_slot = pending_due[-1]
+                    try:
+                        if active_slot == "09:35" and not (same_day and state.get("open_executed")):
+                            for o in pending_buys:
+                                sym = o["symbol"]
+                                if sym not in bars:
+                                    continue
+                                ctx = autopilot_ai.build_symbol_context(db, sym, None, None, intraday_news_ttl=1800)
+                                prev_c = _finite(prev_closes.get(sym))
+                                rev = autopilot_ai.review_open_gate(
+                                    db, ai_client, today, active_slot, bot["key"], o, bars[sym]["open"], prev_c, ctx,
+                                )
+                                open_gate_reviews[sym] = rev
+                                ai_calls += 1
+                        if positions:
+                            for sym, pos in sorted(positions.items()):
+                                if sym not in bars:
+                                    continue
+                                ctx = autopilot_ai.build_symbol_context(db, sym, None, None, intraday_news_ttl=1800)
+                                watch = autopilot_ai.watch_position_intraday(
+                                    db, ai_client, today, active_slot, bot["key"], sym, pos, bars[sym], ctx, trigger="scheduled",
+                                )
+                                ai_watches[sym] = watch
+                                ai_calls += 1
+                        for cp in pending_due:
+                            if cp not in done_cps:
+                                done_cps.append(cp)
+                    except (autopilot_ai.TokenBudgetExceeded, autopilot_ai.AIUnavailable) as exc:
+                        bot_warning = f"장중 AI 점검 제한: {exc}"[:200]
+                        log.warning("장중 AI 점검 제한 (%s): %s", bot["key"], exc)
+
+                # 급락(-3%) 긴급 감시 (60분 쿨다운)
+                for sym, pos in sorted(positions.items()):
+                    if sym in ai_watches or sym not in bars:
+                        continue
+                    b_bar = bars[sym]
+                    op = b_bar["open"]
+                    cl = b_bar["close"]
+                    entry_px = _finite(pos.get("entry_px")) or op
+                    day_chg = (cl / op - 1.0) * 100.0 if op > 0 else 0.0
+                    entry_chg = (cl / entry_px - 1.0) * 100.0 if entry_px > 0 else 0.0
+                    if day_chg > INTRADAY_DROP_ALERT_PCT and entry_chg > INTRADAY_DROP_ALERT_PCT:
+                        continue
+                    last_iso = alert_ts.get(sym)
+                    if last_iso:
+                        try:
+                            elapsed_min = (now_utc - datetime.fromisoformat(last_iso)).total_seconds() / 60.0
+                            if elapsed_min < INTRADAY_ALERT_COOLDOWN_MIN:
+                                continue
+                        except ValueError:
+                            pass
+                    try:
+                        slot_tag = now_ny.strftime("%H:%M")
+                        ctx = autopilot_ai.build_symbol_context(db, sym, None, None, intraday_news_ttl=900)
+                        watch = autopilot_ai.watch_position_intraday(
+                            db, ai_client, today, slot_tag, bot["key"], sym, pos, b_bar, ctx, trigger="drop_alert",
+                        )
+                        ai_watches[sym] = watch
+                        alert_ts[sym] = now_utc.isoformat()
+                        ai_calls += 1
+                    except (autopilot_ai.TokenBudgetExceeded, autopilot_ai.AIUnavailable) as exc:
+                        bot_warning = f"장중 긴급 AI 감시 제한: {exc}"[:200]
+                        break
+
+            state["intraday_checkpoints_done"] = done_cps
+            state["ai_alert_ts"] = alert_ts
+
+            mark, d_orders, kill_reason = step_autopilot_intraday(
+                bot["key"], bot["config"], state, today, bars, sectors, prev_regime,
+                capital=bot["capital"], spy_bar=spy_bar, qqq_bar=qqq_bar,
+                open_gate_reviews=open_gate_reviews, ai_watches=ai_watches,
+                can_trade=can_trade, now_iso=now_utc.isoformat(),
+            )
+            all_orders = [*split_orders, *d_orders]
+            new_status = "halted" if kill_reason else "active"
+            with db.pool.connection() as c, c.transaction():
+                c.execute(
+                    """INSERT INTO stock.autopilot_mark(bot_id, day, equity, cash, spy_return, qqq_return, drawdown, regime, state)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (bot_id, day) DO UPDATE SET
+                        equity=EXCLUDED.equity, cash=EXCLUDED.cash,
+                        spy_return=EXCLUDED.spy_return, qqq_return=EXCLUDED.qqq_return,
+                        drawdown=EXCLUDED.drawdown, regime=EXCLUDED.regime, state=EXCLUDED.state
+                    WHERE (stock.autopilot_mark.state->>'phase') IS DISTINCT FROM 'eod'""",
+                    (bid, mark["day"], mark["equity"], mark["cash"], mark["spy_return"], mark["qqq_return"],
+                     mark["drawdown"], mark["regime"], Jsonb(mark["state"])),
+                )
+                for o in all_orders:
+                    c.execute(
+                        """INSERT INTO stock.autopilot_order(bot_id, signal_day, fill_day, symbol, side, exit_kind, status, qty, open_px, fill_px, fee, pnl, pnl_pct, reason, score_detail)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        ON CONFLICT (bot_id, fill_day, symbol, side) DO NOTHING""",
+                        (bid, o["signal_day"], o["fill_day"], o["symbol"], o["side"], o["exit_kind"],
+                         o["status"], o["qty"], o["open_px"], o["fill_px"], o["fee"], o["pnl"],
+                         o["pnl_pct"], o["reason"], Jsonb(o["score_detail"]) if o.get("score_detail") is not None else None),
+                    )
+                c.execute(
+                    "UPDATE stock.autopilot_bot SET status=%s, halt_reason=%s, warning=%s, updated_at=now() WHERE id=%s",
+                    (new_status, kill_reason, bot_warning, bid),
+                )
+
+            if bool(bot["config"].get("use_ai")):
+                _state_info["completed_checkpoints"] = list(done_cps)
+
+            filled = [o for o in all_orders if o["side"] in ("buy", "sell") and o["status"] == "filled"]
+            orders_filled += len(filled)
+            if kill_reason:
+                scanner.notify(db, f"장중 킬스위치 · {bot['name']}", kill_reason)
+            elif filled:
+                lines = [
+                    f"{o['fill_day']} {o['symbol']} {'매수' if o['side'] == 'buy' else '매도'} {o['qty']}주 @ ${o['fill_px']:.2f} ({o['reason']})"
+                    for o in filled[:8]
+                ]
+                scanner.notify(db, f"장중 체결 · {bot['name']}", "\n".join(lines))
+
+        _state_info["last_intraday_run"] = now_utc.isoformat()
+        return {"session_day": today.isoformat(), "orders_filled": orders_filled, "ai_calls": ai_calls}
+    except Exception as exc:
+        log.exception("장중 자동매매 사이클 실패")
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    finally:
+        _state_info["running"] = False
+        _lock.release()
+
+
 async def loop():
     await asyncio.sleep(30)
     while True:
         try:
             db = _db()
             await asyncio.to_thread(run_daily_cycle, db)
+            await asyncio.to_thread(run_intraday_cycle, db)
             await asyncio.to_thread(refresh_backtests, db, force=False)
         except Exception:
             log.exception("완전 자동매매 백그라운드 루프 오류")
@@ -1684,6 +2363,24 @@ def overview():
         for o in recent_rows
     ]
     import autopilot_ai
+    ai_bot = next((b for b in bots_out if b["config"].get("use_ai")), None)
+    completed_cps = list(_state_info.get("completed_checkpoints") or [])
+    if ai_bot and _state_info.get("intraday_session"):
+        with db.pool.connection() as c:
+            row = c.execute(
+                "SELECT state->'intraday_checkpoints_done' FROM stock.autopilot_mark WHERE bot_id=%s AND day=%s",
+                (ai_bot["id"], _state_info["intraday_session"]),
+            ).fetchone()
+        if row and isinstance(row[0], list):
+            completed_cps = row[0]
+    intraday_info = {
+        "market_open": bool(_state_info.get("market_open")),
+        "session_day": _state_info.get("intraday_session"),
+        "checkpoints": list(INTRADAY_CHECKPOINTS),
+        "completed_checkpoints": completed_cps,
+        "next_checkpoint": _state_info.get("next_checkpoint"),
+        "last_tick_at": _state_info.get("last_intraday_run"),
+    }
     return {
         "bots": bots_out,
         "last_run": run_info,
@@ -1692,6 +2389,7 @@ def overview():
         "ai_status": autopilot_ai.get_usage_today(db),
         "briefing": autopilot_ai.get_latest_briefing(db),
         "recent_orders": recent_orders,
+        "intraday": intraday_info,
     }
 
 
@@ -1891,7 +2589,8 @@ def update_bot_status(bot_id: int, body: StatusUpdate):
 @router.post("/autopilot/run")
 async def trigger_run():
     res = await asyncio.to_thread(run_daily_cycle, _db())
-    return {"result": res, "overview": await asyncio.to_thread(overview)}
+    intra = await asyncio.to_thread(run_intraday_cycle, _db())
+    return {"result": res, "intraday": intra, "overview": await asyncio.to_thread(overview)}
 
 
 @router.post("/autopilot/backtest")
