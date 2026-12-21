@@ -4,7 +4,6 @@ import { num, pct, dirClass, dateTime, usd } from "../format";
 import { PriceChart, type PriceLevel } from "./Charts";
 import { LoginForm } from "./Run";
 import IndexHistory from "./IndexHistory";
-import { TabBar } from "./Tabs";
 import "./desk.css";
 
 const Autopilot = lazy(() => import("./Autopilot"));
@@ -12,16 +11,11 @@ const Intraday = lazy(() => import("./Intraday"));
 const LegacyPaper = lazy(() => import("./LegacyPaper"));
 const Research = lazy(() => import("./Research"));
 const Ledger = lazy(() => import("./Ledger"));
-const tabs = [
-  {key:"autopilot",label:"AI 자동매매"},
-  {key:"backtest",label:"백테스트"},
-  {key:"strategies",label:"전략 연구실"},
-  {key:"monitor",label:"종목 · 차트"},
-  {key:"ledger",label:"보유 · 매매일지"},
-  {key:"alerts",label:"알림"},
-];
+const Market = lazy(() => import("./Market"));
+const History = lazy(() => import("./History").then(m => ({ default: m.History })));
+const Method = lazy(() => import("./Method"));
 
-type MainTab = "autopilot" | "backtest" | "strategies" | "monitor" | "ledger" | "alerts";
+type MainTab = "autopilot" | "backtest" | "strategies" | "monitor" | "ledger";
 
 function resolveDeskTab(rawTab: string | undefined, authed: boolean): { main: MainTab; sub: string } {
   if (rawTab === "paper") return { main: "autopilot", sub: "custom" };
@@ -31,9 +25,12 @@ function resolveDeskTab(rawTab: string | undefined, authed: boolean): { main: Ma
   if (rawTab === "intraday") return { main: "backtest", sub: "intraday" };
   if (rawTab === "strategies") return { main: "strategies", sub: "studio" };
   if (rawTab === "scan") return { main: "monitor", sub: "scan" };
-  if (rawTab === "monitor") return { main: "monitor", sub: "monitor" };
+  if (rawTab === "market") return { main: "monitor", sub: "market" };
+  if (rawTab === "history") return { main: "monitor", sub: "history" };
+  if (rawTab === "method") return { main: "monitor", sub: "method" };
+  if (rawTab === "monitor" || rawTab === "home") return { main: "monitor", sub: "monitor" };
   if (rawTab === "ledger") return { main: "ledger", sub: "ledger" };
-  if (rawTab === "alerts") return { main: "alerts", sub: "alerts" };
+  if (rawTab === "alerts") return { main: "ledger", sub: "alerts" };
   return authed ? { main: "autopilot", sub: "auto" } : { main: "monitor", sub: "monitor" };
 }
 
@@ -357,77 +354,88 @@ function DeskLogin({me,onLogin}:Props){
 }
 
 export default function Desk(props:Props){
-  const {me,tab,selected,navigate}=props;
+  const {me,tab,selected,navigate,analyze,openRun}=props;
   const privateView=!!me?.authenticated;
   const { main: active, sub } = resolveDeskTab(tab, privateView);
   const [revision,setRevision]=useState(0);
   const [selectedStrategy,setSelectedStrategy]=useState(()=>new URLSearchParams(location.search).get("strategy")||"sma_cross");
   const refresh=()=>setRevision(x=>x+1);
-  const watch=useDeskData<{items:WatchOverviewItem[]}>("/watchlist/overview",revision);
   const showMonitor=active==="monitor" && sub==="monitor";
   const showScan=active==="monitor" && sub==="scan";
+  const showMarket=active==="monitor" && sub==="market";
+  const showHistory=active==="monitor" && sub==="history";
+  const showMethod=active==="monitor" && sub==="method";
+  const showAlerts=active==="ledger" && sub==="alerts";
+  const watch=useDeskData<{items:WatchOverviewItem[]}>(showMonitor?"/watchlist/overview":null,revision);
   const scan=useDeskData<Scan>(privateView&&(showMonitor||showScan)?"/desk/scan":null,revision,showMonitor?60000:12000);
-  const alerts=useDeskData<Alerts>(privateView&&(showMonitor||active==="alerts")?"/desk/alerts":null,revision,60000);
+  const alerts=useDeskData<Alerts>(privateView&&(showMonitor||showAlerts)?"/desk/alerts":null,revision,60000);
   const positions=useDeskData<Position[]>(privateView&&showMonitor?"/desk/holdings":null,revision);
   const symbol=selected?.match(/^[A-Z0-9^=-]{1,16}$/)?.[0]??positions?.value?.[0]?.symbol??watch?.value?.items[0]?.symbol??"NVDA";
   const pick=(s:string)=>navigate("monitor",s,showMonitor);
   const error=scan?.error||alerts?.error||positions?.error||watch?.error;
-  return <>
-    <TabBar tabs={tabs} active={active} onChange={k=>navigate(k,symbol)} label="트레이딩 도구"/>
-    <div id={"panel-"+active} role="tabpanel" aria-labelledby={"tab-"+active}>
-      {error&&<p role="alert">{error} <button className="link" onClick={refresh}>다시 조회</button></p>}
-      <Suspense fallback={<p role="status">불러오는 중…</p>}>
-      {showMonitor?<>
-        {privateView&&<SubNav label="종목 · 차트 보기" active="monitor" onPick={k=>navigate(k,symbol)} items={[
-          {key:"monitor",label:"종목 모니터"},
-          {key:"scan",label:"지수 종목 발굴"},
-        ]}/>}
-        <Monitor key={String(privateView)} props={props} symbol={symbol} onPick={pick} watch={watch?.value?.items??[]} positions={positions?.value??[]} scan={scan?.value} alerts={alerts?.value} refresh={refresh}/>
-      </>:
-        !privateView?<DeskLogin {...props}/>:
-        active==="autopilot"?<>
-          <SubNav label="AI 자동매매 보기" active={sub==="custom"?"paper":sub==="archive"?"legacy":"autopilot"} onPick={k=>navigate(k,symbol)} items={[
-            {key:"autopilot",label:"완전 자동매매 (무인 5봇)"},
-            {key:"paper",label:"직접 만든 가상 계좌"},
-            {key:"legacy",label:"이전 모의투자 기록"},
-          ]}/>
-          {sub==="custom"?<Ledger key="paper" symbol={symbol} onPick={pick} paper/>:
-           sub==="archive"?<>
-             <div className="desk-archive-bar">
-               <span>이전 규칙·AI 모의투자 결과와 저장된 백테스트 원장을 조회합니다.</span>
-               <div className="desk-row">
-                 <a className="btn" href="/paper/">규칙·AI 대시보드</a>
-                 <a className="btn" href="/paper/backtest/">저장된 백테스트</a>
-               </div>
+  const monitorNav = [
+    {key:"monitor",label:"종목 모니터"},
+    ...(privateView?[{key:"scan",label:"지수 종목 발굴"}]:[]),
+    {key:"market",label:"시장 현황"},
+    {key:"history",label:"AI 판단 기록"},
+    {key:"method",label:"검증 방법"},
+  ];
+  return <div className="desk-body">
+    {error&&<p role="alert">{error} <button className="link" onClick={refresh}>다시 조회</button></p>}
+    <Suspense fallback={<p role="status">불러오는 중…</p>}>
+    {active==="monitor" && !showScan ? <>
+      <SubNav label="종목 · 시장 보기" active={sub} onPick={k=>navigate(k,symbol)} items={monitorNav}/>
+      {showMarket?<div className="desk-doc"><Market onOpen={id=>openRun(id)} onPick={s=>analyze(s)}/></div>:
+       showHistory?<div className="desk-doc"><History onOpen={id=>openRun(id)}/></div>:
+       showMethod?<div className="desk-doc"><Method authed={privateView}/></div>:
+       <Monitor key={String(privateView)} props={props} symbol={symbol} onPick={pick} watch={watch?.value?.items??[]} positions={positions?.value??[]} scan={scan?.value} alerts={alerts?.value} refresh={refresh}/>}
+    </>:
+      !privateView?<DeskLogin {...props}/>:
+      active==="autopilot"?<>
+        <SubNav label="AI 자동매매 보기" active={sub==="custom"?"paper":sub==="archive"?"legacy":"autopilot"} onPick={k=>navigate(k,symbol)} items={[
+          {key:"autopilot",label:"완전 자동매매 (무인 5봇)"},
+          {key:"paper",label:"직접 만든 가상 계좌"},
+          {key:"legacy",label:"이전 모의투자 기록"},
+        ]}/>
+        {sub==="custom"?<Ledger key="paper" symbol={symbol} onPick={pick} paper/>:
+         sub==="archive"?<>
+           <div className="desk-archive-bar">
+             <span>이전 규칙·AI 모의투자 결과와 저장된 백테스트 원장을 조회합니다.</span>
+             <div className="desk-row">
+               <a className="btn" href="/paper/">규칙·AI 대시보드</a>
+               <a className="btn" href="/paper/backtest/">저장된 백테스트</a>
              </div>
-             <LegacyPaper symbol={symbol}/>
-           </>:
-           <Autopilot onPick={pick}/>}
-        </>:
-        showScan?<>
-          <SubNav label="종목 · 차트 보기" active="scan" onPick={k=>navigate(k,symbol)} items={[
-            {key:"monitor",label:"종목 모니터"},
-            {key:"scan",label:"지수 종목 발굴"},
-          ]}/>
-          <Screener scan={scan?.value} onPick={pick} refresh={refresh}/>
-        </>:
-        active==="backtest"?<>
-          <SubNav label="백테스트 보기" active={sub==="intraday"?"intraday":"backtest"} onPick={k=>navigate(k,symbol)} items={[
-            {key:"backtest",label:"일봉 백테스트 · 전략 발굴"},
-            {key:"intraday",label:"5분봉 당일청산 검증"},
-          ]}/>
-          {sub==="intraday"?<Intraday key={symbol} symbol={symbol}/>:
-           <Research mode="backtest" symbol={symbol} onPick={pick} selectedStrategy={selectedStrategy}
-             onSelectStrategy={setSelectedStrategy} onDeploy={()=>navigate("paper",symbol)}
-             onOpenStudio={()=>navigate("strategies",symbol)}/>}
-        </>:
-        active==="strategies"?
-          <Research mode="studio" symbol={symbol} onPick={pick} selectedStrategy={selectedStrategy}
-            onSelectStrategy={setSelectedStrategy}
-            onBacktest={id=>{setSelectedStrategy(id);navigate("backtest",symbol);}}/>:
-        active==="alerts"?<AlertCenter data={alerts?.value} onPick={pick}/>:
-        <Ledger key="ledger" symbol={symbol} onPick={pick} paper={false}/>}
-      </Suspense>
-    </div>
-  </>
+           </div>
+           <LegacyPaper symbol={symbol}/>
+         </>:
+         <Autopilot onPick={analyze}/>}
+      </>:
+      showScan?<>
+        <SubNav label="종목 · 시장 보기" active="scan" onPick={k=>navigate(k,symbol)} items={monitorNav}/>
+        <Screener scan={scan?.value} onPick={pick} refresh={refresh}/>
+      </>:
+      active==="backtest"?<>
+        <SubNav label="백테스트 보기" active={sub==="intraday"?"intraday":"backtest"} onPick={k=>navigate(k,symbol)} items={[
+          {key:"backtest",label:"일봉 백테스트 · 전략 발굴"},
+          {key:"intraday",label:"5분봉 당일청산 검증"},
+        ]}/>
+        {sub==="intraday"?<Intraday key={symbol} symbol={symbol}/>:
+         <Research mode="backtest" symbol={symbol} onPick={pick} selectedStrategy={selectedStrategy}
+           onSelectStrategy={setSelectedStrategy} onDeploy={()=>navigate("paper",symbol)}
+           onOpenStudio={()=>navigate("strategies",symbol)}/>}
+      </>:
+      active==="strategies"?
+        <Research mode="studio" symbol={symbol} onPick={pick} selectedStrategy={selectedStrategy}
+          onSelectStrategy={setSelectedStrategy}
+          onBacktest={id=>{setSelectedStrategy(id);navigate("backtest",symbol);}}/>:
+      <>
+        <SubNav label="계좌 · 알림 보기" active={showAlerts?"alerts":"ledger"} onPick={k=>navigate(k,symbol)} items={[
+          {key:"ledger",label:"보유 · 매매일지"},
+          {key:"alerts",label:"알림"},
+        ]}/>
+        {showAlerts?<AlertCenter data={alerts?.value} onPick={pick}/>:
+         <Ledger key="ledger" symbol={symbol} onPick={pick} paper={false}/>}
+      </>}
+    </Suspense>
+  </div>
 }

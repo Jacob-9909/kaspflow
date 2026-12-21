@@ -28,7 +28,7 @@ export interface Metrics {
   avg_win: number | null; avg_loss: number | null; avg_days: number | null; exposure: number | null;
 }
 
-export interface Marker { time: number; side: "buy" | "sell"; price: number; ret?: number }
+export interface Marker { time: number; side: "buy" | "sell"; price: number; ret?: number; label?: string }
 
 export interface ReviewTrade {
   entry: string; exit: string; entry_px: number; exit_px: number; open: boolean; days: number;

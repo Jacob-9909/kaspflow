@@ -885,6 +885,92 @@ def step_autopilot_day(
     return mark, orders, kill_reason
 
 
+def _days_between(start_iso: str | None, end_iso: str | None) -> int:
+    if not start_iso or not end_iso:
+        return 0
+    try:
+        return max(0, (date.fromisoformat(end_iso) - date.fromisoformat(start_iso)).days)
+    except ValueError:
+        return 0
+
+
+def _pair_round_trips(
+    orders: list[dict[str, Any]],
+    open_positions: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """시간순 체결 주문에서 종목별 FIFO로 매수↔매도 왕복 거래를 묶고 미청산 포지션을 붙인다."""
+    queues: dict[str, list[dict[str, Any]]] = {}
+    trips: list[dict[str, Any]] = []
+
+    for o in orders:
+        side = o.get("side")
+        if o.get("status") != "filled" or side not in ("buy", "sell"):
+            continue
+        sym = o["symbol"]
+        if side == "buy":
+            queues.setdefault(sym, []).append(o)
+            continue
+
+        q_list = queues.get(sym)
+        buy = q_list.pop(0) if q_list else None
+        entry_day = str(buy["fill_day"]) if buy else (str(o["signal_day"]) if o.get("signal_day") else None)
+        exit_day = str(o["fill_day"]) if o.get("fill_day") else None
+        entry_px = (buy.get("fill_px") if buy.get("fill_px") is not None else buy.get("open_px")) if buy else None
+        exit_px = o.get("fill_px") if o.get("fill_px") is not None else o.get("open_px")
+        buy_fee = float(buy.get("fee") or 0.0) if buy else 0.0
+        sell_fee = float(o.get("fee") or 0.0)
+        trips.append({
+            "symbol": sym,
+            "open": False,
+            "entry_day": entry_day,
+            "exit_day": exit_day,
+            "qty": int(o.get("qty") or 0),
+            "entry_px": _f(entry_px, 4),
+            "exit_px": _f(exit_px, 4),
+            "fee": _f(buy_fee + sell_fee, 4),
+            "pnl": _f(o.get("pnl"), 2),
+            "pnl_pct": _f(o.get("pnl_pct"), 6),
+            "hold_days": _days_between(entry_day, exit_day),
+            "exit_kind": o.get("exit_kind") or "signal",
+            "entry_reason": str(buy.get("reason") or "") if buy else "",
+            "exit_reason": str(o.get("reason") or ""),
+            "stop_px": None,
+            "target_px": None,
+            "trailing_px": None,
+        })
+
+    for sym, pos in sorted((open_positions or {}).items()):
+        q_list = queues.get(sym)
+        buy = q_list[-1] if q_list else None
+        entry_day = str(pos.get("entry_day") or (buy.get("fill_day") if buy else "") or "") or None
+        cost_basis = _finite(pos.get("cost_basis"))
+        mv = _finite(pos.get("market_value"))
+        unrealized = (mv - cost_basis) if (mv is not None and cost_basis is not None) else None
+        unrealized_pct = (unrealized / cost_basis) if (unrealized is not None and cost_basis and cost_basis > 0) else None
+        trips.append({
+            "symbol": sym,
+            "open": True,
+            "entry_day": entry_day,
+            "exit_day": None,
+            "qty": int(pos.get("qty") or 0),
+            "entry_px": _f(pos.get("avg_cost") or pos.get("entry_px"), 4),
+            "exit_px": _f(pos.get("close"), 4),
+            "fee": _f(buy.get("fee") if buy else 0.0, 4),
+            "pnl": _f(unrealized, 2),
+            "pnl_pct": _f(unrealized_pct, 6),
+            "hold_days": int(pos.get("hold_days") or 1),
+            "exit_kind": None,
+            "entry_reason": str(pos.get("entry_reason") or (buy.get("reason") if buy else "") or ""),
+            "exit_reason": "보유 중",
+            "stop_px": _f(pos.get("stop_px"), 4),
+            "target_px": _f(pos.get("target_px"), 4),
+            "trailing_px": _f(pos.get("trailing_px"), 4) if pos.get("trailing_px") is not None else None,
+        })
+
+    trips.sort(key=lambda t: (1 if t["open"] else 0, t["exit_day"] or "", t["entry_day"] or ""), reverse=True)
+    return trips
+
+
 def _exit_breakdown(orders: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     groups: dict[str, list[float]] = {}
     for o in orders:
@@ -1035,6 +1121,7 @@ def simulate_bot(
         }
         for o in reversed(filled_orders[-120:])
     ]
+    recent_trades = _pair_round_trips(all_orders, state.get("positions") if state else None)[:120]
 
     summary = {
         "start": str(dates_used[0].date()),
@@ -1060,6 +1147,7 @@ def simulate_bot(
         "oos_excess": _f(oos_excess, 4),
         "exit_breakdown": _exit_breakdown(all_orders),
         "recent_orders": recent_orders,
+        "recent_trades": recent_trades,
     }
     return summary, curve
 
@@ -1194,7 +1282,11 @@ def refresh_backtests(db, *, force: bool = False) -> int:
     now = datetime.now(timezone.utc)
     todo = [
         _bot_row(r) for r in rows
-        if force or r[11] is None or (now - r[11]).total_seconds() > BACKTEST_EVERY_DAYS * 86400
+        if force
+        or r[11] is None
+        or (now - r[11]).total_seconds() > BACKTEST_EVERY_DAYS * 86400
+        or not isinstance(r[9], dict)
+        or "recent_trades" not in r[9]
     ]
     if not todo:
         return 0
@@ -1619,6 +1711,13 @@ def _bot_detail(db, bot_id: int) -> dict[str, Any]:
             FROM stock.autopilot_order WHERE bot_id=%s ORDER BY fill_day DESC, id DESC LIMIT 200""",
             (bot_id,),
         ).fetchall()
+        fill_rows = c.execute(
+            """SELECT signal_day, fill_day, symbol, side, exit_kind, status, qty, open_px, fill_px, fee, pnl, pnl_pct, reason
+            FROM stock.autopilot_order
+            WHERE bot_id=%s AND status='filled' AND side IN ('buy','sell')
+            ORDER BY fill_day ASC, id ASC LIMIT 400""",
+            (bot_id,),
+        ).fetchall()
     total_fills = sum(1 for o in orders if o[4] in ("buy", "sell") and o[6] == "filled")
     closed_sells = sum(1 for o in orders if o[4] == "sell" and o[6] == "filled")
     win_sells = sum(1 for o in orders if o[4] == "sell" and o[6] == "filled" and o[11] is not None and float(o[11]) > 0)
@@ -1675,6 +1774,17 @@ def _bot_detail(db, bot_id: int) -> dict[str, Any]:
         }
         for o in orders
     ]
+    fills_asc = [
+        {
+            "signal_day": o[0].isoformat(), "fill_day": o[1].isoformat(),
+            "symbol": o[2], "side": o[3], "exit_kind": o[4], "status": o[5],
+            "qty": int(o[6]), "open_px": _f(o[7], 4), "fill_px": _f(o[8], 4),
+            "fee": _f(o[9], 4), "pnl": _f(o[10], 2), "pnl_pct": _f(o[11], 6),
+            "reason": o[12] or "",
+        }
+        for o in fill_rows
+    ]
+    live_trades = _pair_round_trips(fills_asc, marks[-1][7].get("positions") if marks else None)
     import autopilot_ai
     return {
         "bot": summary,
@@ -1683,10 +1793,74 @@ def _bot_detail(db, bot_id: int) -> dict[str, Any]:
         "pending_orders": pending_out,
         "top_candidates": top_candidates,
         "orders": orders_out,
+        "live_trades": live_trades,
         "live_exit_breakdown": _exit_breakdown(orders_out),
         "ai_decisions": autopilot_ai.get_recent_decisions(db, bot["key"]),
         "backtest_summary": bot["backtest_summary"],
         "backtest_curve": bot["backtest_curve"] or [],
+    }
+
+
+@router.get("/autopilot/chart/{symbol}")
+def get_chart(symbol: str, adjusted: bool = True, days: int = 820):
+    import market
+    import scanner
+
+    try:
+        sym = market.clean_symbol(symbol)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    db = _db()
+    limit = max(60, min(1500, int(days)))
+    used_adjusted = adjusted
+    df = pd.DataFrame()
+
+    if not adjusted:
+        raw_data = db.get("desk:raw_daily:" + sym, 30 * 86400)
+        if raw_data:
+            df = scanner._raw_frame(raw_data)
+        if df.empty:
+            try:
+                df = scanner.history(db, sym, adjusted=False)
+            except Exception:
+                log.warning("무조정 차트 시세 조회 실패, 조정가로 대체: %s", sym)
+        if df.empty:
+            used_adjusted = True
+
+    if df.empty:
+        adj_data = db.get("desk:daily:" + sym, 30 * 86400)
+        if adj_data:
+            df = market.frame(adj_data)
+        if df.empty:
+            try:
+                df = scanner.history(db, sym, adjusted=True)
+            except Exception:
+                log.warning("조정 차트 시세 조회 실패: %s", sym)
+
+    if df is None or df.empty:
+        raise HTTPException(404, f"{sym} 일봉 시세를 불러올 수 없습니다.")
+
+    df = df.sort_index()
+    close_full = df["Close"].astype(float)
+    sma50_full = close_full.rolling(50, min_periods=50).mean()
+    sma200_full = close_full.rolling(200, min_periods=200).mean()
+
+    sub = df.tail(limit)
+    s50_sub = sma50_full.reindex(sub.index)
+    s200_sub = sma200_full.reindex(sub.index)
+    ts = [int(pd.Timestamp(t).timestamp()) for t in sub.index]
+
+    return {
+        "symbol": sym,
+        "adjusted": used_adjusted,
+        "as_of": str(sub.index[-1].date()),
+        "candles": [
+            [t, round(float(o), 4), round(float(h), 4), round(float(l), 4), round(float(cl), 4), float(v)]
+            for t, o, h, l, cl, v in zip(ts, sub["Open"], sub["High"], sub["Low"], sub["Close"], sub["Volume"])
+        ],
+        "sma50": [[t, round(float(v), 4)] for t, v in zip(ts, s50_sub) if pd.notna(v)],
+        "sma200": [[t, round(float(v), 4)] for t, v in zip(ts, s200_sub) if pd.notna(v)],
     }
 
 

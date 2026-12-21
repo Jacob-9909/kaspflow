@@ -26,8 +26,9 @@ function baseOptions() {
 
 export interface PriceLevel { price: number; label: string; tone: "up" | "down" | "accent" }
 
-export function PriceChart({ candles, sma50, sma200, markers, levels, theme, tradeLabels, intraday, height = 380 }: {
-  candles: Candle[]; sma50?: Point[]; sma200?: Point[]; markers?: Marker[]; levels?: PriceLevel[]; theme: string; tradeLabels?: boolean; intraday?: boolean; height?: number;
+export function PriceChart({ candles, sma50, sma200, markers, levels, theme, tradeLabels, intraday, focusRange, height = 380 }: {
+  candles: Candle[]; sma50?: Point[]; sma200?: Point[]; markers?: Marker[]; levels?: PriceLevel[];
+  theme: string; tradeLabels?: boolean; intraday?: boolean; focusRange?: [number, number] | null; height?: number;
 }) {
   const el = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -54,18 +55,34 @@ export function PriceChart({ candles, sma50, sma200, markers, levels, theme, tra
     line(sma50, css("--sma50"));
     line(sma200, css("--sma200"));
     const times = new Set(candles.map((c) => c[0]));
-    const mk: SeriesMarker<Time>[] = (markers ?? []).filter((m) => times.has(m.time)).sort((a, b) => a.time - b.time).map((m) =>
-      m.side === "buy"
-        ? { time: m.time as UTCTimestamp, position: "belowBar", shape: "arrowUp", color: up, text: tradeLabels ? "매수" : undefined }
-        : { time: m.time as UTCTimestamp, position: "aboveBar", shape: "arrowDown", color: down, text: m.ret === undefined ? "매도" : (tradeLabels ? "매도 " : "") + pct(m.ret, 1) });
+    const mk: SeriesMarker<Time>[] = (markers ?? [])
+      .filter((m) => times.has(m.time))
+      .sort((a, b) => a.time - b.time || (a.side === b.side ? 0 : a.side === "buy" ? -1 : 1))
+      .map((m) =>
+        m.side === "buy"
+          ? { time: m.time as UTCTimestamp, position: "belowBar", shape: "arrowUp", color: up, text: m.label ?? (tradeLabels ? "매수" : undefined) }
+          : { time: m.time as UTCTimestamp, position: "aboveBar", shape: "arrowDown", color: down, text: m.label ?? (m.ret === undefined ? "매도" : (tradeLabels ? "매도 " : "") + pct(m.ret, 1)) });
     createSeriesMarkers(series, mk);   // lightweight-charts 5: 표시는 시리즈 메서드가 아니라 플러그인으로 붙인다
     for (const lv of levels ?? []) {
       series.createPriceLine({ price: lv.price, color: css(lv.tone === "accent" ? "--accent" : `--${lv.tone}`), lineWidth: 1,
         lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: lv.label });
     }
-    chart.timeScale().fitContent();
+    if (focusRange && focusRange[1] > focusRange[0]) {
+      const minT = candles[0][0];
+      const maxT = candles[candles.length - 1][0];
+      const from = Math.max(minT, Math.min(maxT, focusRange[0])) as UTCTimestamp;
+      const to = Math.max(minT, Math.min(maxT, focusRange[1])) as UTCTimestamp;
+      try {
+        if (to > from) chart.timeScale().setVisibleRange({ from, to });
+        else chart.timeScale().fitContent();
+      } catch {
+        chart.timeScale().fitContent();
+      }
+    } else {
+      chart.timeScale().fitContent();
+    }
     return () => chart.remove();
-  }, [candles, sma50, sma200, markers, levels, theme, tradeLabels, intraday]);
+  }, [candles, sma50, sma200, markers, levels, theme, tradeLabels, intraday, focusRange]);
   return <div ref={el} className="chart" style={{ height }} role="img" aria-label="가격 캔들 차트" />;
 }
 

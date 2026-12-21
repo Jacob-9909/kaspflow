@@ -229,6 +229,11 @@ class AutopilotTest(unittest.TestCase):
             self.assertIn(o["side"], ("buy", "sell"))
             self.assertEqual(o["status"], "filled")
             self.assertNotIn("score_detail", o)
+        self.assertIn("recent_trades", summary)
+        self.assertLessEqual(len(summary["recent_trades"]), 120)
+        for t in summary["recent_trades"]:
+            for key in ("symbol", "open", "entry_day", "exit_day", "pnl", "pnl_pct", "hold_days"):
+                self.assertIn(key, t)
         self.assertGreater(len(curve), 10)
         self.assertEqual(summary["universe_size"], 6)
 
@@ -238,6 +243,58 @@ class AutopilotTest(unittest.TestCase):
             ap.compute_features(short_df, spy["Close"].iloc[:260]),
             feats["S0"].iloc[:260],
         )
+
+    def test_pair_round_trips_fifo_same_day_and_open(self):
+        orders = [
+            {
+                "signal_day": "2026-01-02", "fill_day": "2026-01-05", "symbol": "AAPL",
+                "side": "buy", "exit_kind": None, "status": "filled", "qty": 10,
+                "open_px": 100.0, "fill_px": 100.05, "fee": 0.5, "pnl": None, "pnl_pct": None, "reason": "진입1",
+            },
+            {
+                "signal_day": "2026-01-05", "fill_day": "2026-01-05", "symbol": "AAPL",
+                "side": "sell", "exit_kind": "sl", "status": "filled", "qty": 10,
+                "open_px": 100.0, "fill_px": 95.0, "fee": 0.48, "pnl": -51.48, "pnl_pct": -0.0514, "reason": "손절1",
+            },
+            {
+                "signal_day": "2026-01-06", "fill_day": "2026-01-07", "symbol": "AAPL",
+                "side": "buy", "exit_kind": None, "status": "filled", "qty": 20,
+                "open_px": 98.0, "fill_px": 98.0, "fee": 1.0, "pnl": None, "pnl_pct": None, "reason": "진입2",
+            },
+            {
+                "signal_day": "2026-01-12", "fill_day": "2026-01-13", "symbol": "AAPL",
+                "side": "sell", "exit_kind": "tp", "status": "filled", "qty": 20,
+                "open_px": 110.0, "fill_px": 110.0, "fee": 1.1, "pnl": 237.9, "pnl_pct": 0.1213, "reason": "익절2",
+            },
+            {
+                "signal_day": "2026-01-14", "fill_day": "2026-01-15", "symbol": "NVDA",
+                "side": "buy", "exit_kind": None, "status": "filled", "qty": 5,
+                "open_px": 130.0, "fill_px": 130.0, "fee": 0.3, "pnl": None, "pnl_pct": None, "reason": "NVDA 진입",
+            },
+        ]
+        open_positions = {
+            "NVDA": {
+                "qty": 5, "cost_basis": "650.3", "avg_cost": "130.06", "entry_px": "130.0",
+                "entry_day": "2026-01-15", "hold_days": 3, "close": "140.0", "market_value": "700.0",
+                "stop_px": "120.0", "target_px": "155.0", "trailing_px": "132.0", "entry_reason": "NVDA 진입",
+            }
+        }
+        trips = ap._pair_round_trips(orders, open_positions)
+        self.assertEqual(len(trips), 3)
+        # Open position first
+        self.assertTrue(trips[0]["open"])
+        self.assertEqual(trips[0]["symbol"], "NVDA")
+        self.assertEqual(trips[0]["pnl"], 49.7)
+        self.assertEqual(trips[0]["stop_px"], 120.0)
+        self.assertEqual(trips[0]["target_px"], 155.0)
+        self.assertEqual(trips[0]["trailing_px"], 132.0)
+        # Closed trades newest-first
+        self.assertEqual(trips[1]["exit_kind"], "tp")
+        self.assertEqual(trips[1]["hold_days"], 6)
+        self.assertEqual(trips[1]["fee"], 2.1)
+        self.assertEqual(trips[2]["exit_kind"], "sl")
+        self.assertEqual(trips[2]["hold_days"], 0)
+        json.dumps(trips, allow_nan=False)
 
 
 if __name__ == "__main__":

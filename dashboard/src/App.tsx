@@ -11,9 +11,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { analyze, api, type Horizon, type Me, type Quote, type Result, type RunsResponse, type WatchResponse } from "./api";
 import { PriceChart, type PriceLevel } from "./components/Charts";
-import { History, Home, RunsTable } from "./components/History";
-import Market from "./components/Market";
-import Method from "./components/Method";
+import { RunsTable } from "./components/History";
 import { Figure, HorizonTable, KeyData, PlanCard, PlanSummary, PriceLevels, Reasons, ReportHead, RiskCard, ScoreDetail, Situation, TrendCard } from "./components/Report";
 import { Progress, RunPanel, type StepState } from "./components/Run";
 import Search, { rememberSymbol } from "./components/Search";
@@ -24,24 +22,25 @@ import { HORIZON_LABEL, SECTOR_KO, big, date, dateTime, dirClass, pct, usd } fro
 
 const Desk = lazy(() => import("./components/Desk"));
 
-type View = "desk" | "home" | "symbol" | "market" | "history" | "method";
+type View = "desk" | "symbol";
+type TopSection = "autopilot" | "backtest" | "strategies" | "monitor" | "ledger";
 type Route = { view: View; symbol?: string; run?: string; tab?: string };
 
 function readRoute(): Route {
   const p = new URLSearchParams(location.search);
   const tab = p.get("tab") ?? undefined;
-  if (p.get("view") === "desk") return { view: "desk", symbol: p.get("s") || undefined, tab };
-  if (p.get("view") === "home") return { view: "home" };
-  if (p.get("view") === "market") return { view: "market" };
-  if (p.get("view") === "history") return { view: "history" };
-  if (p.get("view") === "method") return { view: "method" };
+  const view = p.get("view");
+  if (view === "desk") return { view: "desk", symbol: p.get("s") || undefined, tab };
+  if (view === "home") return { view: "desk", tab: "monitor" };
+  if (view === "market") return { view: "desk", tab: "market" };
+  if (view === "history") return { view: "desk", tab: "history" };
+  if (view === "method") return { view: "desk", tab: "method" };
   if (p.get("run")) return { view: "symbol", run: p.get("run")!, tab };
   if (p.get("s")) return { view: "symbol", symbol: p.get("s")!.toUpperCase(), tab };
   return { view: "desk" };
 }
 
 function routeUrl(r: Route) {
-  if (r.view === "home") return "/?view=home";
   if (r.view === "desk") {
     if (!r.symbol && !r.tab) return "/";
     const desk = new URLSearchParams({ view: "desk" });
@@ -49,15 +48,23 @@ function routeUrl(r: Route) {
     if (r.tab) desk.set("tab", r.tab);
     return "/?" + desk.toString();
   }
-  if (r.view === "history") return "/?view=history";
-  if (r.view === "market") return "/?view=market";
-  if (r.view === "method") return "/?view=method";
   const q = new URLSearchParams();
   if (r.run) q.set("run", r.run);
   else if (r.symbol) q.set("s", r.symbol);
   if (r.tab && r.tab !== "summary") q.set("tab", r.tab);
   const s = q.toString();
   return s ? `/?${s}` : "/";
+}
+
+function resolveTopSection(route: Route, authed: boolean): TopSection {
+  if (route.view === "symbol") return "monitor";
+  const t = route.tab;
+  if (t === "autopilot" || t === "paper" || t === "legacy") return "autopilot";
+  if (t === "backtest" || t === "research" || t === "intraday") return "backtest";
+  if (t === "strategies") return "strategies";
+  if (t === "ledger" || t === "alerts") return "ledger";
+  if (t === "monitor" || t === "scan" || t === "market" || t === "history" || t === "method" || t === "home") return "monitor";
+  return authed ? "autopilot" : "monitor";
 }
 
 function initialTheme(): string {
@@ -101,9 +108,11 @@ export default function App() {
     if (!replace) scrollTo({ top: 0 });
   }, []);
 
+  const activeSection = resolveTopSection(route, !!me?.authenticated);
   // 아이콘은 모바일 하단 막대에서만 보인다 (styles.css .nav-ico)
-  const nav = (v: View, label: string, icon: ReactNode) => (
-    <button className={route.view === v ? "on" : ""} aria-current={route.view === v ? "page" : undefined} onClick={() => go({ view: v })}>
+  const nav = (sec: TopSection, label: string, icon: ReactNode) => (
+    <button className={activeSection === sec ? "on" : ""} aria-current={activeSection === sec ? "page" : undefined}
+      onClick={() => go({ view: "desk", tab: sec })}>
       <svg className="nav-ico" viewBox="0 0 24 24" aria-hidden="true">{icon}</svg>{label}
     </button>
   );
@@ -116,13 +125,13 @@ export default function App() {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-6 4 4 8-10" /><path d="M14 5h6v6" /></svg>
           <span>kaspflow</span><small>트레이딩 데스크</small>
         </button>
-        <div className="topsearch"><Search onPick={(s) => go({ view: route.view === "desk" ? "desk" : "symbol", symbol: s })} /></div>
+        <div className="topsearch"><Search onPick={(s) => go({ view: "symbol", symbol: s })} /></div>
         <nav className="topnav" aria-label="주 메뉴">
-          {nav("desk", "데스크", <path d="M3 4h18v16H3zM9 4v16m0-6h12" />)}
-          {nav("home", "종목 분석", <path d="M5 20v-8M12 20V4M19 20v-5" />)}
-          {nav("market", "시장", <path d="M3 12h4l3-7 4 14 3-7h4" />)}
-          {nav("history", "판단 기록", <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>)}
-          {nav("method", "검증 방법", <><path d="M12 3.5l7.5 2.8V12c0 4.2-3.2 7.6-7.5 8.5-4.3-.9-7.5-4.3-7.5-8.5V6.3z" /><path d="M8.8 12.2l2.2 2.2 4.2-4.4" /></>)}
+          {nav("autopilot", "AI 자동매매", <path d="M12 3v3M5 12h14M7 12V8a5 5 0 0 1 10 0v4M7 16h10l-1 4H8z" />)}
+          {nav("backtest", "백테스트", <path d="M4 19V5M4 19h16M7 15l4-5 3 3 5-6" />)}
+          {nav("strategies", "전략 연구실", <><path d="M9 3h6v4l4 8a3 3 0 0 1-2.7 4.3H7.7A3 3 0 0 1 5 15l4-8z" /><path d="M8 14h8" /></>)}
+          {nav("monitor", "종목 · 시장", <path d="M3 12h4l3-7 4 14 3-7h4" />)}
+          {nav("ledger", "계좌 · 알림", <><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M3 10h18" /></>)}
           <button onClick={toggleTheme} aria-label={theme === "dark" ? "밝은 테마로" : "어두운 테마로"} className="icon">
             {theme === "dark"
               ? <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
@@ -139,10 +148,6 @@ export default function App() {
             analyze={symbol => go({view:"symbol",symbol})}
             openRun={(run,tab) => go({view:"symbol",run,tab})} />
         </Suspense>}
-        {route.view === "home" && <Home authed={!!me?.authenticated} onPick={(s) => go({ view: "symbol", symbol: s })} onOpen={(id) => go({ view: "symbol", run: id })} />}
-        {route.view === "history" && <History onOpen={(id) => go({ view: "symbol", run: id })} />}
-        {route.view === "market" && <Market onOpen={(id) => go({ view: "symbol", run: id })} onPick={(s) => go({ view: "symbol", symbol: s })} />}
-        {route.view === "method" && <Method authed={!!me?.authenticated} />}
         {route.view === "symbol" && (
           <SymbolPage key={route.run ?? route.symbol} route={route} me={me} theme={theme} onLogin={refreshMe}
                       onTab={(tab) => go({ ...route, tab }, true)}

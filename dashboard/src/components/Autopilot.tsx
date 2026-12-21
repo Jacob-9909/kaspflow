@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getJSON, type Point } from "../api";
+import { getJSON, type Candle, type Marker, type Point } from "../api";
 import { dateTime, dirClass, pct } from "../format";
-import { EquityChart } from "./Charts";
+import { EquityChart, PriceChart, type PriceLevel } from "./Charts";
 import "./autopilot.css";
 
 type TradeOrder = {
@@ -10,6 +10,17 @@ type TradeOrder = {
   side: "buy" | "sell" | "dividend" | "split"; exit_kind: string | null; status: "filled" | "skipped";
   qty: number; open_px: number | null; fill_px: number | null; fee: number | null;
   pnl: number | null; pnl_pct: number | null; reason: string;
+};
+type TradeRecord = {
+  symbol: string; open: boolean; entry_day: string | null; exit_day: string | null;
+  qty: number; entry_px: number | null; exit_px: number | null; fee: number | null;
+  pnl: number | null; pnl_pct: number | null; hold_days: number;
+  exit_kind: string | null; entry_reason: string; exit_reason: string;
+  stop_px: number | null; target_px: number | null; trailing_px: number | null;
+};
+type BotChartData = {
+  symbol: string; adjusted: boolean; as_of: string;
+  candles: Candle[]; sma50: Point[]; sma200: Point[];
 };
 type ExitStats = Record<string, { n: number; avg_ret: number | null; win_rate: number | null }>;
 type BacktestSummary = {
@@ -21,6 +32,7 @@ type BacktestSummary = {
   oos_ret: number | null; oos_spy_ret: number | null; oos_excess: number | null;
   exit_breakdown: ExitStats;
   recent_orders?: TradeOrder[];
+  recent_trades?: TradeRecord[];
 };
 type BotConfig = {
   max_positions: number; max_per_sector: number; max_weight_pct: number; risk_per_trade_pct: number;
@@ -76,6 +88,7 @@ type BotDetail = {
   pending_orders: { symbol: string; side: "buy" | "sell"; signal_day: string; exit_kind?: string; reason: string }[];
   top_candidates: { symbol: string; sector: string; score: number; price: number; atr: number; detail: Record<string, unknown> }[];
   orders: TradeOrder[];
+  live_trades?: TradeRecord[];
   live_exit_breakdown: ExitStats;
   ai_decisions?: AIDecision[];
   backtest_summary: BacktestSummary | null;
@@ -86,10 +99,17 @@ type SubTab = "queue" | "ai";
 type TradeView = "live" | "backtest";
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const usdInt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const numFmt = new Intl.NumberFormat("ko-KR");
 const money = (n?: number | null) => n == null ? "—" : usd.format(n);
+const signedMoney = (n?: number | null) => {
+  if (n == null) return "—";
+  return (n > 0 ? "+" : "") + usdInt.format(n);
+};
 const fmtPct = (n?: number | null, digits = 2) => n == null ? "—" : pct(n, digits);
 const clamp = (v: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
+const parseDay = (d?: string | null) => (d ? Math.floor(Date.parse(d) / 1000) : null);
+const makeTradeKey = (t: TradeRecord) => `${t.symbol}|${t.entry_day ?? ""}|${t.exit_day ?? "open"}|${t.qty}`;
 
 const REGIME_LABEL: Record<string, string> = {
   risk_on: "Risk-On 상승 국면", caution: "주의 · 변동성 확대", risk_off: "Risk-Off 방어 국면", unknown: "국면 파악 중",
@@ -100,6 +120,10 @@ const STATUS_LABEL: Record<BotSummary["status"], string> = {
 const EXIT_LABEL: Record<string, string> = {
   tp: "익절 (TP)", sl: "손절 (SL)", trailing: "트레일링", time_stop: "타임스톱",
   signal: "신호 청산", regime: "국면 전환", fundamental: "실적 악화", ai_risk: "AI 리스크", kill_switch: "킬스위치",
+};
+const EXIT_SHORT: Record<string, string> = {
+  tp: "익절", sl: "손절", trailing: "트레일", time_stop: "타임",
+  signal: "신호", regime: "국면", fundamental: "실적", ai_risk: "AI", kill_switch: "킬",
 };
 const AI_KIND_LABEL: Record<AIDecision["kind"], string> = {
   entry_review: "진입 심의", position_watch: "보유 감시", committee: "투자위원회",
@@ -112,7 +136,7 @@ const AI_DEC_LABEL: Record<string, string> = {
 const BIAS_LABEL: Record<AIBriefing["regime_bias"], string> = {
   bullish: "우호적", neutral: "중립", defensive: "방어적",
 };
-const SIDE_LABEL: Record<BotDetail["orders"][number]["side"], string> = {
+const SIDE_LABEL: Record<TradeOrder["side"], string> = {
   buy: "매수", sell: "매도", dividend: "배당", split: "분할",
 };
 
@@ -161,8 +185,15 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   const [detail, setDetail] = useState<BotDetail>();
   const [chartMode, setChartMode] = useState<"backtest" | "live">("backtest");
   const [subTab, setSubTab] = useState<SubTab>("queue");
-  const [tradeView, setTradeView] = useState<TradeView>("live");
+  const [tradeView, setTradeView] = useState<TradeView>("backtest");
+  const [chartSym, setChartSym] = useState<string>("");
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const [chartState, setChartState] = useState<{ key: string; data?: BotChartData; error?: string; loading: boolean }>({
+    key: "", loading: false,
+  });
+  const chartCacheRef = useRef<Map<string, BotChartData>>(new Map());
   const autoTradeBotRef = useRef<number | null>(null);
+  const studioRef = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -191,13 +222,78 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
         setDetail(d);
         if (autoTradeBotRef.current !== d.bot.id) {
           autoTradeBotRef.current = d.bot.id;
-          const btLen = d.backtest_summary?.recent_orders?.length ?? 0;
-          setTradeView(d.orders.length > 0 ? "live" : btLen > 0 ? "backtest" : "live");
+          const liveLen = d.live_trades?.length ?? 0;
+          const btLen = d.backtest_summary?.recent_trades?.length ?? 0;
+          setTradeView(liveLen > 0 ? "live" : btLen > 0 ? "backtest" : "live");
+          setFocusedKey(null);
         }
       })
       .catch(err => { if (active) setError((err as Error).message); });
     return () => { active = false; };
   }, [selectedId, revision]);
+
+  const activeTrades = useMemo<TradeRecord[]>(() => {
+    if (!detail) return [];
+    return tradeView === "live" ? (detail.live_trades ?? []) : (detail.backtest_summary?.recent_trades ?? []);
+  }, [detail, tradeView]);
+
+  const symbolGroups = useMemo(() => {
+    const map = new Map<string, { symbol: string; trades: TradeRecord[]; pnl: number; wins: number; closed: number; open: boolean }>();
+    for (const t of activeTrades) {
+      let g = map.get(t.symbol);
+      if (!g) {
+        g = { symbol: t.symbol, trades: [], pnl: 0, wins: 0, closed: 0, open: false };
+        map.set(t.symbol, g);
+      }
+      g.trades.push(t);
+      g.pnl += t.pnl ?? 0;
+      if (t.open) g.open = true;
+      else {
+        g.closed += 1;
+        if ((t.pnl ?? 0) > 0) g.wins += 1;
+      }
+    }
+    return [...map.values()];
+  }, [activeTrades]);
+
+  useEffect(() => {
+    if (!symbolGroups.length) {
+      setChartSym("");
+      setFocusedKey(null);
+      return;
+    }
+    if (!chartSym || !symbolGroups.some(g => g.symbol === chartSym)) {
+      setChartSym(symbolGroups[0].symbol);
+      setFocusedKey(null);
+    }
+  }, [symbolGroups, chartSym]);
+
+  const activeGroup = useMemo(
+    () => symbolGroups.find(g => g.symbol === chartSym) ?? symbolGroups[0],
+    [symbolGroups, chartSym],
+  );
+  const adjustedChart = tradeView === "backtest";
+  const chartCacheKey = activeGroup ? `${activeGroup.symbol}:${adjustedChart ? "adj" : "raw"}` : "";
+
+  useEffect(() => {
+    if (!activeGroup || !chartCacheKey) return;
+    const cached = chartCacheRef.current.get(chartCacheKey);
+    if (cached) {
+      setChartState({ key: chartCacheKey, data: cached, loading: false });
+      return;
+    }
+    let active = true;
+    setChartState({ key: chartCacheKey, loading: true });
+    getJSON<BotChartData>(`/desk/autopilot/chart/${encodeURIComponent(activeGroup.symbol)}?adjusted=${adjustedChart}&days=820`)
+      .then(res => {
+        chartCacheRef.current.set(chartCacheKey, res);
+        if (active) setChartState({ key: chartCacheKey, data: res, loading: false });
+      })
+      .catch(err => {
+        if (active) setChartState({ key: chartCacheKey, error: (err as Error).message, loading: false });
+      });
+    return () => { active = false; };
+  }, [activeGroup?.symbol, adjustedChart, chartCacheKey]);
 
   async function runAction(fn: () => Promise<void>) {
     setBusy(true);
@@ -205,6 +301,12 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
     try { await fn(); setRevision(r => r + 1); }
     catch (err) { setError((err as Error).message); }
     finally { setBusy(false); }
+  }
+
+  function jumpToStudio(sym: string, key: string | null = null) {
+    setChartSym(sym);
+    setFocusedKey(key);
+    studioRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   const btLines = useMemo<{ a: Point[]; b: Point[] } | null>(() => {
@@ -228,6 +330,64 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
     const vals = (data?.bots ?? []).map(b => Math.abs(b.live_ret ?? b.backtest_summary?.cagr ?? 0));
     return Math.max(0.1, ...vals);
   }, [data?.bots]);
+
+  const chartData = chartState.key === chartCacheKey ? chartState.data : undefined;
+  const focusedTrade = useMemo(
+    () => (activeGroup?.trades ?? []).find(t => makeTradeKey(t) === focusedKey) ?? null,
+    [activeGroup, focusedKey],
+  );
+  const detailTrade = focusedTrade ?? activeGroup?.trades[0] ?? null;
+
+  const studioMarkers = useMemo<Marker[]>(() => {
+    if (!activeGroup) return [];
+    const out: Marker[] = [];
+    for (const t of activeGroup.trades) {
+      const et = parseDay(t.entry_day);
+      if (et != null && t.entry_px != null) {
+        out.push({ time: et, side: "buy", price: t.entry_px, label: `매수 $${t.entry_px.toFixed(1)}` });
+      }
+      if (!t.open) {
+        const xt = parseDay(t.exit_day);
+        if (xt != null && t.exit_px != null) {
+          const shortTag = EXIT_SHORT[t.exit_kind ?? "signal"] ?? "매도";
+          const pctStr = t.pnl_pct != null ? ` ${pct(t.pnl_pct, 1)}` : "";
+          out.push({ time: xt, side: "sell", price: t.exit_px, ret: t.pnl_pct ?? undefined, label: `${shortTag}${pctStr}` });
+        }
+      }
+    }
+    return out;
+  }, [activeGroup]);
+
+  const studioLevels = useMemo<PriceLevel[]>(() => {
+    const out: PriceLevel[] = [];
+    const targetOpen = focusedTrade?.open
+      ? focusedTrade
+      : (!focusedTrade ? activeGroup?.trades.find(t => t.open) ?? null : null);
+
+    if (targetOpen) {
+      if (targetOpen.entry_px != null) out.push({ price: targetOpen.entry_px, label: "진입", tone: "accent" });
+      if (targetOpen.stop_px != null) out.push({ price: targetOpen.stop_px, label: "손절", tone: "down" });
+      if (targetOpen.trailing_px != null) out.push({ price: targetOpen.trailing_px, label: "트레일링", tone: "accent" });
+      if (targetOpen.target_px != null) out.push({ price: targetOpen.target_px, label: "익절", tone: "up" });
+      return out;
+    }
+    if (focusedTrade) {
+      if (focusedTrade.entry_px != null) out.push({ price: focusedTrade.entry_px, label: "진입", tone: "accent" });
+      if (focusedTrade.exit_px != null) {
+        out.push({ price: focusedTrade.exit_px, label: "청산", tone: (focusedTrade.pnl ?? 0) >= 0 ? "up" : "down" });
+      }
+    }
+    return out;
+  }, [focusedTrade, activeGroup]);
+
+  const studioFocusRange = useMemo<[number, number] | null>(() => {
+    if (!focusedTrade) return null;
+    const entryTs = parseDay(focusedTrade.entry_day);
+    if (entryTs == null) return null;
+    const lastCandleTs = chartData?.candles.length ? chartData.candles[chartData.candles.length - 1][0] : entryTs;
+    const exitTs = focusedTrade.exit_day ? (parseDay(focusedTrade.exit_day) ?? lastCandleTs) : lastCandleTs;
+    return [entryTs - 20 * 86400, exitTs + 20 * 86400];
+  }, [focusedTrade, chartData]);
 
   const alert = error && <div className="banner error" role="alert">{error}
     <button className="btn" onClick={() => { setError(""); setRevision(r => r + 1); }}>다시 조회</button></div>;
@@ -256,9 +416,9 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   const watchCount = aiDecisions.filter(d => d.kind === "position_watch").length;
   const maxCandScore = Math.max(0.1, ...(detail?.top_candidates ?? []).map(c => Math.abs(c.score)));
   const crossBotOrders = data.recent_orders ?? [];
-  const btOrders = detail?.backtest_summary?.recent_orders ?? [];
-  const liveOrders = detail?.orders ?? [];
-  const shownOrders = tradeView === "live" ? liveOrders : btOrders;
+  const liveTradesCount = detail?.live_trades?.length ?? 0;
+  const btTradesCount = detail?.backtest_summary?.recent_trades?.length ?? 0;
+  const nonPairLiveOrders = (detail?.orders ?? []).filter(o => o.side === "dividend" || o.side === "split" || o.status === "skipped");
 
   return <section className="ap">
     <header className="ap-command">
@@ -500,6 +660,172 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
         </div>
       </div>
 
+      <section className="ap-studio" ref={studioRef} aria-label="종목별 매매 차트 및 거래 손익">
+        <div className="ap-rule-head">
+          <h4>종목별 매매 차트 &amp; 거래 손익</h4>
+          <div className="ap-seg" role="group" aria-label="매매 기록 구분">
+            <button type="button" aria-pressed={tradeView === "live"} onClick={() => { setTradeView("live"); setFocusedKey(null); }}>
+              실시간 매매 ({liveTradesCount}건)
+            </button>
+            <button type="button" aria-pressed={tradeView === "backtest"} onClick={() => { setTradeView("backtest"); setFocusedKey(null); }}>
+              3년 백테스트 ({btTradesCount}건)
+            </button>
+          </div>
+        </div>
+
+        {!symbolGroups.length ? <p className="hint ap-pad">
+          {tradeView === "live"
+            ? "실시간 체결은 봇 등록 이후 다음 미국 정규장 시가(09:30 NY)부터 자동 기록됩니다. 오른쪽 '3년 백테스트'를 눌러 매매 타점과 손익을 미리 확인하세요."
+            : "백테스트 매매 기록이 아직 없습니다. 상단 '백테스트 갱신'을 누르면 종목별 매수·매도 타점과 손익이 생성됩니다."}
+        </p> : <>
+          <div className="ap-sym-strip" role="group" aria-label="매매 종목 선택">
+            {symbolGroups.map(g => {
+              const selected = g.symbol === activeGroup?.symbol;
+              return <button key={g.symbol} type="button" className={`ap-sym-chip${selected ? " on" : ""}`}
+                aria-pressed={selected} onClick={() => { setChartSym(g.symbol); setFocusedKey(null); }}>
+                <span className="ap-sym-chip-top">
+                  <b>{g.symbol}</b>
+                  <small>{g.open ? "보유" : `${g.trades.length}건`}</small>
+                </span>
+                <span className={`num ap-sym-chip-pnl ${dirClass(g.pnl, 0)}`}>{signedMoney(g.pnl)}</span>
+              </button>;
+            })}
+          </div>
+
+          {activeGroup && <div className="ap-studio-grid">
+            <div className="ap-studio-chart">
+              <div className="ap-chart-bar">
+                <div className="ap-chart-title">
+                  <strong>{activeGroup.symbol}</strong>
+                  <span className={`num ap-chart-pnl ${dirClass(activeGroup.pnl, 0)}`}>{signedMoney(activeGroup.pnl)}</span>
+                  <span className="hint num">
+                    {activeGroup.closed > 0
+                      ? `청산 ${activeGroup.closed}건 · 승률 ${pct(activeGroup.wins / activeGroup.closed, 0, false)}`
+                      : `보유 ${activeGroup.trades.length}건`}
+                  </span>
+                </div>
+                <div className="ap-chart-tools">
+                  <span className="ap-ma-legend"><i className="ma50" />50일 <i className="ma200" />200일</span>
+                  {focusedTrade && <button type="button" className="btn ghost" onClick={() => setFocusedKey(null)}>전체 기간 보기</button>}
+                  <button type="button" className="btn ghost" onClick={() => onPick(activeGroup.symbol)}>종목 상세 ↗</button>
+                </div>
+              </div>
+
+              {chartData && chartData.candles.length > 0 ? <>
+                <PriceChart
+                  candles={chartData.candles}
+                  sma50={chartData.sma50}
+                  sma200={chartData.sma200}
+                  markers={studioMarkers}
+                  levels={studioLevels}
+                  focusRange={studioFocusRange}
+                  theme={theme}
+                  tradeLabels
+                  height={380}
+                />
+                {!chartData.adjusted && <p className="ap-chart-note">무조정 실제 체결가 기준 캔들 · 기준일 {chartData.as_of}</p>}
+              </> : <div className="ap-chart-empty" role="status">
+                {chartState.loading ? `${activeGroup.symbol} 일봉 차트를 불러오는 중…` : (chartState.error || `${activeGroup.symbol} 차트 데이터가 없습니다.`)}
+              </div>}
+
+              {detailTrade && <div className="ap-trade-detail">
+                <div>
+                  <span className="ap-td-label">매수 진입</span>
+                  <strong className="num">{detailTrade.entry_day ?? "—"} · {money(detailTrade.entry_px)}</strong>
+                  <small>{detailTrade.qty}주{detailTrade.entry_reason ? ` · ${detailTrade.entry_reason}` : ""}</small>
+                </div>
+                <div>
+                  <span className="ap-td-label">{detailTrade.open ? "현재 평가" : "매도 청산"}</span>
+                  <strong className="num">
+                    {detailTrade.open ? `보유 중 · ${money(detailTrade.exit_px)}` : `${detailTrade.exit_day ?? "—"} · ${money(detailTrade.exit_px)}`}
+                  </strong>
+                  <small>
+                    {detailTrade.open ? "실시간 브래킷 감시 중" : `${EXIT_LABEL[detailTrade.exit_kind ?? "signal"] ?? detailTrade.exit_kind} · ${detailTrade.exit_reason}`}
+                  </small>
+                </div>
+                <div className="ap-td-pnl num">
+                  <span className="ap-td-label">{detailTrade.open ? "미실현 손익" : "실현 손익"}</span>
+                  <strong className={dirClass(detailTrade.pnl ?? 0, 0)}>
+                    {signedMoney(detailTrade.pnl)} ({fmtPct(detailTrade.pnl_pct, 1)})
+                  </strong>
+                  <small>{detailTrade.hold_days}일 보유 · 수수료 {money(detailTrade.fee)}</small>
+                </div>
+              </div>}
+            </div>
+
+            <div className="ap-studio-trades">
+              <div className="ap-trades-head">
+                <b>{activeGroup.symbol} 매매 기록</b>
+                <span className="hint num">{activeGroup.trades.length}건 · 클릭 시 구간 확대</span>
+              </div>
+              <div className="ap-trade-list">
+                {activeGroup.trades.map((t, idx) => {
+                  const key = makeTradeKey(t);
+                  const selected = focusedKey === key;
+                  const badgeCls = t.open ? "open" : (t.exit_kind === "tp" || t.exit_kind === "trailing" ? "win" : t.exit_kind === "sl" ? "loss" : "neutral");
+                  return <button key={`${key}-${idx}`} type="button" className={`ap-trade-row${selected ? " on" : ""}`}
+                    aria-pressed={selected} onClick={() => setFocusedKey(selected ? null : key)}>
+                    <div className="ap-tr-top">
+                      <span className="num ap-tr-dates">{t.entry_day ?? "—"} → {t.open ? "보유중" : (t.exit_day ?? "—")}</span>
+                      <span className={`ap-exit-badge ${badgeCls}`}>
+                        {t.open ? "보유중" : (EXIT_LABEL[t.exit_kind ?? "signal"] ?? t.exit_kind)}
+                      </span>
+                    </div>
+                    <div className="ap-tr-mid">
+                      <span className="num ap-tr-px">
+                        {money(t.entry_px)} → {money(t.exit_px)} · {t.qty}주 · {t.hold_days}일
+                      </span>
+                      <div className="num ap-tr-pnl">
+                        <strong className={dirClass(t.pnl ?? 0, 0)}>{signedMoney(t.pnl)}</strong>
+                        <small className={dirClass(t.pnl_pct ?? 0, 0)}>{fmtPct(t.pnl_pct, 1)}</small>
+                      </div>
+                    </div>
+                    <p className="ap-tr-reason">{t.open ? t.entry_reason : (t.exit_reason || t.entry_reason)}</p>
+                  </button>;
+                })}
+              </div>
+            </div>
+          </div>}
+
+          <details className="ap-all-trades">
+            <summary>전체 종목 매매 기록 표 ({activeTrades.length}건)</summary>
+            <div className="table-wrap"><table className="table compact">
+              <thead><tr>{["종목", "매수일", "매도일", "유형", "수량", "진입가", "청산/현재가", "보유일", "수수료", "손익($)", "수익률", "사유"].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+              <tbody>{activeTrades.map((t, idx) => {
+                const key = makeTradeKey(t);
+                return <tr key={`${key}-${idx}`} className="ap-click-row" onClick={() => jumpToStudio(t.symbol, key)}>
+                  <th scope="row"><button type="button" className="btn ghost" onClick={e => { e.stopPropagation(); jumpToStudio(t.symbol, key); }}>{t.symbol}</button></th>
+                  <td className="num">{t.entry_day ?? "—"}</td>
+                  <td className="num">{t.open ? "보유중" : (t.exit_day ?? "—")}</td>
+                  <td>{t.open ? "보유중" : (EXIT_LABEL[t.exit_kind ?? "signal"] ?? t.exit_kind)}</td>
+                  <td className="num">{t.qty}</td>
+                  <td className="num">{money(t.entry_px)}</td>
+                  <td className="num">{money(t.exit_px)}</td>
+                  <td className="num">{t.hold_days}일</td>
+                  <td className="num">{money(t.fee)}</td>
+                  <td className={`num ${dirClass(t.pnl ?? 0, 0)}`}>{signedMoney(t.pnl)}</td>
+                  <td className={`num ${dirClass(t.pnl_pct ?? 0, 0)}`}>{fmtPct(t.pnl_pct, 1)}</td>
+                  <td className="ap-wrap-cell">{t.open ? t.entry_reason : (t.exit_reason || t.entry_reason)}</td>
+                </tr>;
+              })}</tbody>
+            </table></div>
+            {tradeView === "live" && nonPairLiveOrders.length > 0 && <div className="table-wrap"><table className="table compact">
+              <caption>배당 · 액면분할 · 보류 기록</caption>
+              <thead><tr>{["거래일", "종목", "구분", "수량", "가격", "금액/손익", "사유"].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+              <tbody>{nonPairLiveOrders.map((o, i) => <tr key={o.id ?? i}>
+                <td className="num">{o.fill_day}</td>
+                <th scope="row">{o.symbol}</th>
+                <td>{o.status === "skipped" ? "보류" : SIDE_LABEL[o.side]}</td>
+                <td className="num">{o.qty}</td>
+                <td className="num">{money(o.fill_px ?? o.open_px)}</td>
+                <td className={`num ${dirClass(o.pnl ?? 0, 0)}`}>{money(o.pnl)}</td>
+                <td className="ap-wrap-cell">{o.reason}</td>
+              </tr>)}</tbody>
+            </table></div>}
+          </details>
+        </>}
+      </section>
+
       <div className="ap-viz-pair">
         <div className="ap-viz-chart">
           <div className="ap-rule-head">
@@ -548,16 +874,20 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
 
       <section className="ap-positions">
         <div className="ap-rule-head">
-          <h4>현재 보유 포지션 & 브래킷 범위</h4>
+          <h4>현재 보유 포지션 &amp; 브래킷 범위</h4>
           <span className="hint num">{detail.positions.length} / {detail.bot.config.max_positions}종목</span>
         </div>
         {detail.positions.length ? <div className="ap-pos-list">
           {detail.positions.map(p => <article key={p.symbol} className="ap-pos-row">
             <div className="ap-pos-info">
               <div className="ap-pos-title">
-                <button type="button" className="ap-sym-btn" onClick={() => onPick(p.symbol)}>{p.symbol}</button>
+                <button type="button" className="ap-sym-btn" onClick={() => {
+                  if (tradeView !== "live" && liveTradesCount > 0) setTradeView("live");
+                  jumpToStudio(p.symbol, null);
+                }}>{p.symbol}</button>
                 <span className="hint">{p.sector}</span>
                 <span className="hint num">{p.qty}주 · {p.hold_days}/{p.time_stop_days}일</span>
+                <button type="button" className="btn ghost ap-pos-link" onClick={() => onPick(p.symbol)}>종목 분석 ↗</button>
               </div>
               <p className="ap-pos-reason">{p.entry_reason || "자동 선정 진입"}</p>
             </div>
@@ -569,37 +899,6 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
             </div>
           </article>)}
         </div> : <p className="hint ap-pad">현재 보유 중인 포지션이 없습니다. 다음 장 마감 후 선별 조건을 통과한 종목이 자동 편입됩니다.</p>}
-      </section>
-
-      <section className="ap-trades">
-        <div className="ap-rule-head">
-          <h4>매매 기록</h4>
-          <div className="ap-seg" role="group" aria-label="매매 기록 구분">
-            <button type="button" aria-pressed={tradeView === "live"} onClick={() => setTradeView("live")}>
-              실시간 매매 기록 ({liveOrders.length}건)
-            </button>
-            <button type="button" aria-pressed={tradeView === "backtest"} onClick={() => setTradeView("backtest")}>
-              3년 백테스트 매매 기록 ({btOrders.length}건)
-            </button>
-          </div>
-        </div>
-        {shownOrders.length ? <div className="table-wrap"><table className="table compact">
-          <thead><tr>{["신호일", "체결일", "종목", "구분", "유형", "수량", "시가", "체결가", "수수료", "손익", "수익률", "사유"].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
-          <tbody>{shownOrders.map((o, i) => <tr key={o.id ?? `${tradeView}-${o.fill_day}-${o.symbol}-${o.side}-${i}`}>
-            <td>{o.signal_day}</td><td>{o.fill_day}</td>
-            <th scope="row"><button type="button" className="btn ghost" onClick={() => onPick(o.symbol)}>{o.symbol}</button></th>
-            <td className={o.side === "buy" ? "up" : o.side === "sell" ? "down" : ""}>{SIDE_LABEL[o.side]}</td>
-            <td>{o.exit_kind ? (EXIT_LABEL[o.exit_kind] ?? o.exit_kind) : (o.status === "skipped" ? "보류" : "—")}</td>
-            <td className="num">{o.qty}</td><td className="num">{money(o.open_px)}</td><td className="num">{money(o.fill_px)}</td><td className="num">{money(o.fee)}</td>
-            <td className={`num ${dirClass(o.pnl ?? 0, 0)}`}>{money(o.pnl)}</td>
-            <td className={`num ${dirClass(o.pnl_pct ?? 0, 0)}`}>{o.pnl_pct != null ? fmtPct(o.pnl_pct) : "—"}</td>
-            <td className="ap-wrap-cell">{o.reason}</td>
-          </tr>)}</tbody>
-        </table></div> : <p className="hint ap-pad">
-          {tradeView === "live"
-            ? "실시간 체결은 봇 등록 이후 다음 미국 정규장 시가(09:30 NY)부터 자동 기록됩니다."
-            : "저장된 백테스트 매매 기록이 없습니다. 상단 '백테스트 갱신'을 누르면 최근 120건의 가상 체결 내역이 채워집니다."}
-        </p>}
       </section>
 
       <div className="ap-subtabs" role="tablist" aria-label="자동매매 상세 기록">

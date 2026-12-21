@@ -1,11 +1,12 @@
 .desk-shell {
   max-width: 1760px;
   margin: auto;
-  padding: 0 var(--s5) var(--s5);
+  padding: var(--s4) var(--s5) var(--s5);
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   --desk-line: 1px solid var(--border);
 }
+.desk-doc { max-width: 1180px; margin: 0 auto; }
 .desk-shell .tabbar { margin-bottom: var(--s4); }
 .desk-shell .tabbar [role="tablist"] { gap: var(--s5); }
 .desk-shell .tabbar [role="tab"] { font-size: var(--fs-body); }
@@ -111,8 +112,7 @@
   .topnav button, .topnav a { padding-inline:var(--s2); font-size:var(--fs-sm); }
 }
 @media (max-width:800px) {
-  .desk-shell { padding-inline:var(--s3); }
-  .desk-shell .tabbar { margin-inline:calc(-1 * var(--s3)); }
+  .desk-shell { padding:var(--s3); }
   .monitor-grid { display:block; }
   .monitor-grid .desk-list { border-right:0; padding-block:var(--s2) 0; }
   .desk-symbols { display:flex; border-bottom:var(--desk-line); }
