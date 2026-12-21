@@ -218,7 +218,6 @@ async def run(symbol: str, horizon: str, position: dict | None, cache, llm, load
         "meta": {"duration_ms": int((time.monotonic() - started) * 1000), "llm_model": getattr(llm, "model", None),
                  "llm_calls": (llm.calls - calls0) if isinstance(calls0, int) else calls0,   # 이 실행에서 부른 횟수 (calls 는 프로세스 누적)
                  "app_version": (os.environ.get("GIT_SHA") or "dev")[:7], "weights_version": (weights or {}).get("version"), "narrative_error": narr_err, "narrative_dropped": narr_dropped,
-                 "weights_version": (weights or {}).get("version"),
                  "data_fetched_at": b.get("fetched_at"), "disclaimer": DISCLAIMER},
     }
     yield _ev("result", data=market._jsonable(result))

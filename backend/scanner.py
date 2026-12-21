@@ -25,6 +25,7 @@ CALENDAR = exchange_calendars.get_calendar("XNYS")
 NY = "America/New_York"
 STEP = pd.Timedelta(minutes=5)
 OHLCV = ["Open", "High", "Low", "Close", "Volume"]
+RAW_COLS = [*OHLCV, "Dividends", "Stock Splits"]
 SOURCE = "Yahoo Finance · yfinance 5m"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS stock.desk_scan (
@@ -115,6 +116,17 @@ def merge(old, new, split=1.0):
     return pd.concat([prefix, new])
 
 
+def _fill_last_close(tk, h, day):
+    # Yahoo 일봉 마지막 행에 종가만 빠질 때 동일 거래일 마감 시세로만 채운다.
+    if h.index[-1].date() == day and pd.isna(h.Close.iloc[-1]):
+        meta = tk.history_metadata
+        stamp, price = meta.get("regularMarketTime"), meta.get("regularMarketPrice")
+        closed = CALENDAR.session_close(day)
+        if (stamp is not None and closed <= stamp < closed + STEP and price is not None
+                and h.Low.iloc[-1] <= price <= h.High.iloc[-1]):
+            h.loc[h.index[-1], ["Close", "Adj Close"]] = price
+
+
 def _daily(symbol, day, old):
     import yfinance as yf
     tk = yf.Ticker(symbol)
@@ -124,14 +136,7 @@ def _daily(symbol, day, old):
     if h.empty:
         return old
     h.index = h.index.tz_localize(None)
-    # Yahoo 일봉 마지막 행에 종가만 빠질 때 동일 거래일 마감 시세로만 채운다.
-    if h.index[-1].date() == day and pd.isna(h.Close.iloc[-1]):
-        meta = tk.history_metadata
-        stamp, price = meta.get("regularMarketTime"), meta.get("regularMarketPrice")
-        closed = CALENDAR.session_close(day)
-        if (stamp is not None and closed <= stamp < closed + STEP and price is not None
-                and h.Low.iloc[-1] <= price <= h.High.iloc[-1]):
-            h.loc[h.index[-1], ["Close", "Adj Close"]] = price
+    _fill_last_close(tk, h, day)
     split = 1.0
     if not old.empty and "Stock Splits" in h:
         split = h.loc[h.index > old.index[-1], "Stock Splits"].replace(0, 1).prod()
@@ -142,9 +147,53 @@ def _daily(symbol, day, old):
     return merge(old, h, split)
 
 
-def history(db, symbol):
+def _raw_daily(symbol, day, old):
+    import yfinance as yf
+    tk = yf.Ticker(symbol)
+    args = {"period": "10y"} if old.empty else {
+        "start": old.index[-1].date() - timedelta(days=10), "end": day + timedelta(days=1)}
+    h = tk.history(**args, interval="1d", auto_adjust=False, actions=True, timeout=10)
+    if h.empty:
+        return old
+    h.index = h.index.tz_localize(None)
+    _fill_last_close(tk, h, day)
+    for col in ("Dividends", "Stock Splits"):
+        if col not in h:
+            h[col] = 0.0
+        else:
+            h[col] = h[col].fillna(0.0)
+    h = h.loc[:str(day), RAW_COLS].dropna(subset=OHLCV)
+    h = h[(h.Close > 0) & (h.Volume >= 0)]
+    if old.empty:
+        return h
+    combined = pd.concat([old, h])
+    combined = combined.loc[~combined.index.duplicated(keep="last")].sort_index()
+    return combined
+
+
+def _raw_frame(data):
+    idx = pd.to_datetime(data["t"])
+    n = len(idx)
+    return pd.DataFrame({
+        "Open": data["o"], "High": data["h"], "Low": data["l"], "Close": data["c"], "Volume": data["v"],
+        "Dividends": data.get("div") or [0.0] * n, "Stock Splits": data.get("split") or [0.0] * n,
+    }, index=idx, dtype=float)
+
+
+def history(db, symbol, *, adjusted: bool = True):
     symbol = market.clean_symbol(symbol)
     day = last_session()
+    if not adjusted:
+        key = "desk:raw_daily:" + symbol
+        data = db.get(key, 30 * 86400)
+        old = _raw_frame(data).loc[:str(day)] if data else pd.DataFrame(columns=RAW_COLS)
+        if not old.empty and old.index[-1].date() == day:
+            return old
+        h = _raw_daily(symbol, day, old)
+        if not h.empty and h is not old:
+            payload = {k: h[col].round(6).tolist() for k, col in zip(("o", "h", "l", "c", "v", "div", "split"), RAW_COLS)}
+            db.set(key, {**payload, "t": h.index.strftime("%Y-%m-%d").tolist()})
+        return h
     key = "desk:daily:" + symbol
     data = db.get(key, 30 * 86400)
     old = market.frame(data).loc[:str(day)] if data else pd.DataFrame(columns=OHLCV)
@@ -281,6 +330,21 @@ def _push_url(c):
         return os.environ["NTFY_URL"]
     row = c.execute("SELECT topic FROM stock.desk_push WHERE id AND enabled").fetchone()
     return f"https://ntfy.sh/{row[0]}" if row else None
+
+
+def notify(db, title: str, message: str) -> bool:
+    """알림 채널(ntfy)이 켜져 있으면 UTF-8 본문으로 메시지를 보낸다. 실패해도 호출자를 막지 않는다."""
+    try:
+        with db.pool.connection() as c:
+            url = _push_url(c)
+        if not url:
+            return False
+        body = f"[{title}]\n{message}" if title else message
+        httpx.post(url, content=body.encode("utf-8"), timeout=5).raise_for_status()
+        return True
+    except Exception:
+        log.warning("ntfy 알림 전송 실패: %s", title, exc_info=True)
+        return False
 
 
 def crossing(df, end, level):

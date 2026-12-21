@@ -18,6 +18,14 @@
 .research .rs-slider { width: 100%; padding: 0; }
 .research [role=alert] { color: var(--hold); }
 .research .btn[aria-pressed=true] { color: var(--text); font-weight: 750; }
+.research .rs-presets { margin-bottom: var(--s2); }
+.research .rs-bench { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); padding: var(--s3); margin-bottom: var(--s3); background: var(--surface-2); border-radius: var(--r-md); align-items: baseline; }
+.research .rs-actions { display: flex; gap: var(--s1); }
+.research .rs-rule-cell { white-space: normal !important; min-width: 18rem; color: var(--text-muted); }
+.research .rs-warn { color: var(--hold); font-weight: 500; }
+.research .rs-deploy { border-color: var(--accent); background: var(--surface-2); }
+.research .rs-deploy h3 { margin: 0; }
+.research .rs-success { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: center; border-color: var(--up); background: var(--surface-2); }
 @media (max-width: 640px) {
   .research > section { padding: var(--s3); }
   .research :is(input, select, .btn) { min-height: var(--h-md); }

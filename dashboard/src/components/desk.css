@@ -142,3 +142,20 @@
 .legacy-table td { max-width:420px; overflow:hidden; text-overflow:ellipsis; }
 .legacy-table td:has(details[open]) { white-space:normal; }
 .desk-history > .desk-row input { background:var(--surface-2); border:1px solid var(--border-strong); border-radius:var(--r-sm); color:var(--text); padding:var(--s2); min-height:var(--h-sm); font:inherit; }
+.desk-subnav {
+  display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; margin-bottom: var(--s4);
+  background: var(--surface-2); border-radius: var(--r-md); border: 1px solid var(--border);
+}
+.desk-subnav button {
+  border: 0; background: transparent; padding: 6px var(--s3); border-radius: var(--r-sm);
+  color: var(--text-muted); font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.desk-subnav button:hover { color: var(--text); }
+.desk-subnav button[aria-pressed="true"] { background: var(--thumb); color: var(--text); box-shadow: var(--shadow-low); font-weight: 700; }
+.desk-archive-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--s2) var(--s4); padding: var(--s3) var(--s4); margin-bottom: var(--s4);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md);
+  color: var(--text-muted); font-size: var(--fs-sm);
+}

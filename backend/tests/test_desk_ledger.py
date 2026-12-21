@@ -52,6 +52,22 @@ class Ledger(unittest.TestCase):
         self.assertEqual(list(ledger._marks(*args, previous=marks[1])), marks[2:])
         self.assertEqual(list(ledger._marks(*args, previous=marks[-1])), [])
 
+    def test_marks_handles_dividend_and_split(self):
+        df = pd.DataFrame({
+            "Open": [100, 100, 50],
+            "Close": [100, 100, 50],
+            "Dividends": [0.0, 0.0, 1.0],
+            "Stock Splits": [0.0, 0.0, 2.0],
+        }, index=pd.bdate_range("2026-01-05", periods=3))
+        start = datetime(2026, 1, 5, 16, 30, tzinfo=ledger.NY)
+        marks = list(ledger._marks(df, [1, 1, 1], start, Decimal(1000)))
+        self.assertEqual(marks[1][1]["qty"], 9)  # 9 * 100.05 * 1.0005 < 1000
+        # Day 3: 2:1 split -> 18 shares, plus $1/share dividend = $18 cash
+        self.assertEqual(marks[2][1]["qty"], 18)
+        self.assertEqual(marks[2][1]["hold"], 18)
+        self.assertGreater(Decimal(marks[2][1]["cash"]), Decimal(marks[1][1]["cash"]))
+        self.assertEqual(Decimal(marks[2][1]["equity"]), Decimal(marks[2][1]["benchmark"]))
+
 
 @unittest.skipUnless(os.getenv("TEST_DATABASE_URL"), "테스트 PostgreSQL 필요")
 class Storage(unittest.TestCase):

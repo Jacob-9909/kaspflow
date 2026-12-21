@@ -46,6 +46,9 @@ services:
       SEC_USER_AGENT: ${SEC_USER_AGENT:-}
       NTFY_URL: ${NTFY_URL:-}
       APP_PASSWORD: ${APP_PASSWORD:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AUTOPILOT_AI_MODEL: ${AUTOPILOT_AI_MODEL:-gpt-5.4-mini-2026-03-17}
+      AUTOPILOT_AI_DAILY_TOKENS: ${AUTOPILOT_AI_DAILY_TOKENS:-1500000}
 
   dashboard:
     build: ./dashboard

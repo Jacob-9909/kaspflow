@@ -114,3 +114,39 @@ class ResearchTest(unittest.TestCase):
             self.assertTrue(r.signal(None, "fund", df, symbol="A").isna().all())
         with patch.object(r, "catalog", return_value=[technical]), patch.object(r.fh, "load", side_effect=AssertionError):
             self.assertEqual(r.evaluate(None, df, symbol="A"), [technical["label"]])
+
+    def test_new_python_strategies_are_causal(self):
+        df = ohlcv(360)
+        for key in ("dual_mom_v1", "trend_pullback_v1", "donchian_trend_v1"):
+            with self.subTest(key=key):
+                item = r._get(r.BUILTINS, key)
+                full = r._calculate(item, df)[0]
+                prefix = r._calculate(item, df.iloc[:300])[0]
+                pd.testing.assert_series_equal(full.iloc[:300], prefix)
+
+    def test_risk_exits_stop_loss_take_profit_and_trailing(self):
+        # Buy at day 2 open (100), plunge on day 3 close (85) -> stop-loss exits day 4 open (86), no same-open re-buy
+        df = bars([10, 100, 100, 85, 86, 86, 86])
+        item = r._item("always", r.Definition(name="항상보유", entry={"rules": [dict(left="close", op=">", right="value", value=50)]},
+                                              exit={"rules": [dict(left="close", op="<", right="value", value=1)]}))
+        req = r.Request(strategy_id="always", symbols=["A"], capital=1000, stop_loss=10)
+        row = r.compare(req, {"A": df}, item)["rows"][0]
+        self.assertEqual((row["trades"][0]["entry"], row["trades"][0]["exit"]), (2, 4))
+        self.assertIn("손절", row["trades"][0]["why_out"])
+        # Re-entry happens on day 5, not day 4
+        self.assertEqual(row["trades"][1]["entry"], 5)
+
+        df_tp = bars([10, 100, 100, 130, 131])
+        row_tp = r.compare(r.Request(strategy_id="always", symbols=["A"], capital=1000, take_profit=20), {"A": df_tp}, item)["rows"][0]
+        self.assertIn("목표 수익", row_tp["trades"][0]["why_out"])
+
+    def test_discover_strategies_returns_ranked_metrics(self):
+        df = ohlcv(320)
+        items = [r._get(r.BUILTINS, k) for k in ("sma_cross", "ema_v1", "dual_mom_v1", "vol_breakout")]
+        res = r.discover_strategies(items, {"ABC": df}, r.DiscoverRequest(symbols=["ABC"], include_user=False))
+        json.dumps(res, allow_nan=False)
+        self.assertEqual(len(res["strategies"]), 3)  # vol_breakout excluded (breakout kind)
+        self.assertIn("cagr", res["benchmark"])
+        self.assertIn("excess_ret", res["strategies"][0])
+        keys = [(s["oos"] is not None, s["oos"] if s["oos"] is not None else s["ret"], s["sharpe"]) for s in res["strategies"]]
+        self.assertEqual(keys, sorted(keys, reverse=True))

@@ -36,7 +36,10 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+import autopilot
+import autopilot_ai
 import desk_ledger
+import paper_engine
 import research
 import scanner
 import intraday
@@ -116,7 +119,7 @@ async def lifespan(_: FastAPI):
     workers = []
     if os.environ.get("AUTORUN", "1") != "0":
         S.autorun = asyncio.create_task(_autorun_loop())
-        workers = [S.autorun, asyncio.create_task(scanner.loop()), asyncio.create_task(desk_ledger.loop()), asyncio.create_task(legacy_paper.loop())]
+        workers = [S.autorun, asyncio.create_task(scanner.loop()), asyncio.create_task(desk_ledger.loop()), asyncio.create_task(paper_engine.loop()), asyncio.create_task(autopilot.loop()), asyncio.create_task(legacy_paper.loop())]
     try:
         yield
     finally:
@@ -264,7 +267,7 @@ def health():
             "started_at": S.ops.get("started_at"),
             "autorun": {"last_at": S.ops.get("autorun_at"), "failed": S.ops.get("autorun_failed", []),
                         "next_at": _slot(datetime.now(timezone.utc), 1).isoformat()},
-            "tuning": {"last_at": S.ops.get("tune_at"), "running": S.tuning}, "last_error": S.ops.get("last_error")}
+            "tuning": {"last_at": S.ops.get("tune_at"), "running": S.tuning}, "autopilot": autopilot.health_info(), "last_error": S.ops.get("last_error")}
     return JSONResponse(body, status_code=200 if db_ok else 503)
 
 
@@ -387,14 +390,25 @@ async def analyze(symbol: str, request: Request, horizon: str = Query("mid", pat
 # 관심 종목 · 자동 판단
 # ------------------------------------------------------------
 def _slot(now: datetime, step: int) -> datetime:
-    """평일 16:40(뉴욕) 자동 판단 시각. step=-1 이면 now 이전 가장 최근, +1 이면 now 다음.
-    ponytail: 미국 공휴일은 거르지 않는다 (그날은 같은 일봉으로 한 번 더 판단할 뿐)."""
+    """미국 정규장 거래일 16:40(뉴욕) 자동 판단 시각 (휴장일 제외). step=-1 이면 now 이전 가장 최근, +1 이면 now 다음."""
     t = now.astimezone(NY).replace(hour=AUTORUN_AT[0], minute=AUTORUN_AT[1], second=0, microsecond=0)
-    if (step < 0 and t > now) or (step > 0 and t <= now):
-        t += timedelta(days=step)
-    while t.weekday() >= 5:
-        t += timedelta(days=step)
-    return t
+    try:
+        cal = scanner.CALENDAR
+        cur = t.date()
+        if cal.is_session(cur):
+            if (step < 0 and t > now) or (step > 0 and t <= now):
+                sess = cal.next_session(cur) if step > 0 else cal.previous_session(cur)
+                cur = sess.date()
+        else:
+            sess = cal.date_to_session(cur, direction="next" if step > 0 else "previous")
+            cur = sess.date()
+        return datetime(cur.year, cur.month, cur.day, AUTORUN_AT[0], AUTORUN_AT[1], tzinfo=NY)
+    except Exception:  # 달력 범위를 벗어나면 평일 기준으로 대체
+        if (step < 0 and t > now) or (step > 0 and t <= now):
+            t += timedelta(days=step)
+        while t.weekday() >= 5:
+            t += timedelta(days=step)
+        return t
 
 
 def autorun_due(items: list[dict], now: datetime) -> list[dict]:
@@ -456,6 +470,9 @@ async def _autorun_once() -> list[str]:
         failed = ["*"]
         S.ops["last_error"] = f"autorun: {exc!r}"[:200]
     S.ops.update(autorun_at=datetime.now(timezone.utc).isoformat(), autorun_failed=failed)
+    if failed and S.db is not None:
+        await asyncio.to_thread(scanner.notify, S.db, "자동 판단 실패",
+                                f"실패 종목: {', '.join(failed)}\n{S.ops.get('last_error') or ''}")
     return failed
 
 
@@ -527,18 +544,20 @@ def _guard(request: Request) -> None:
 
 def _init_desk(db):
     with db.pool.connection() as conn, conn.transaction():
-        for module in (research, desk_ledger, scanner, intraday, legacy_paper, index_history):
+        for module in (research, desk_ledger, paper_engine, autopilot, autopilot_ai, scanner, intraday, legacy_paper, index_history):
             if module.SCHEMA:
                 conn.execute(module.SCHEMA)
 
 
 research.configure(lambda: S.db)
 desk_ledger.configure(lambda: S.db)
+paper_engine.configure(lambda: S.db)
+autopilot.configure(lambda: S.db)
 scanner.configure(lambda: S.db, desk_ledger.symbols, research.evaluate)
 intraday.configure(lambda: S.db)
 legacy_paper.configure(lambda: S.db)
 index_history.configure(lambda: S.db)
-for module in (research, desk_ledger, scanner, intraday, legacy_paper, index_history):
+for module in (research, desk_ledger, paper_engine, autopilot, scanner, intraday, legacy_paper, index_history):
     app.include_router(module.router, prefix="/desk", dependencies=[Depends(_guard)])
 
 

@@ -1,0 +1,667 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { getJSON, type Point } from "../api";
+import { dateTime, dirClass, pct } from "../format";
+import { EquityChart } from "./Charts";
+import "./autopilot.css";
+
+type TradeOrder = {
+  id?: number; bot_id?: number; bot_name?: string;
+  signal_day: string; fill_day: string; symbol: string;
+  side: "buy" | "sell" | "dividend" | "split"; exit_kind: string | null; status: "filled" | "skipped";
+  qty: number; open_px: number | null; fill_px: number | null; fee: number | null;
+  pnl: number | null; pnl_pct: number | null; reason: string;
+};
+type ExitStats = Record<string, { n: number; avg_ret: number | null; win_rate: number | null }>;
+type BacktestSummary = {
+  start: string; end: string; trading_days: number; universe_size: number;
+  ret: number | null; cagr: number | null; sharpe: number | null; drawdown: number | null;
+  trades: number; closed_trades: number; win_rate: number | null; profit_factor: number | null;
+  avg_win_pct: number | null; avg_loss_pct: number | null; costs: number | null;
+  spy_ret: number | null; spy_cagr: number | null; excess_ret: number | null;
+  oos_ret: number | null; oos_spy_ret: number | null; oos_excess: number | null;
+  exit_breakdown: ExitStats;
+  recent_orders?: TradeOrder[];
+};
+type BotConfig = {
+  max_positions: number; max_per_sector: number; max_weight_pct: number; risk_per_trade_pct: number;
+  sl_atr_mult: number; sl_hard_pct: number; tp_atr_mult: number; tp_hard_pct: number;
+  trail_activate_pct: number; trail_atr_mult: number; time_stop_days: number; time_stop_min_ret: number;
+  max_drawdown_pct: number | null; use_ai?: boolean;
+};
+type BotSummary = {
+  id: number; key: string; name: string; description: string; capital: number; config: BotConfig;
+  status: "active" | "paused" | "halted"; halt_reason: string | null; warning: string | null;
+  started: string; last_day: string | null; days_elapsed: number; regime: string;
+  equity: number; cash: number; live_ret: number | null; live_cagr: number | null;
+  live_mdd: number | null; spy_ret: number | null; qqq_ret: number | null; vs_spy: number | null;
+  trades: number; closed_sells: number; live_win_rate: number | null;
+  open_positions: number; pending_count: number;
+  backtest_summary: BacktestSummary | null; backtest_updated_at: string | null;
+};
+type RunInfo = {
+  started_at: string; finished_at: string | null; session_day: string | null;
+  universe_size: number; regime: string | null; bots_settled: number; orders_filled: number; error: string | null;
+};
+type AIStatus = {
+  day: string; model: string; enabled: boolean; calls: number;
+  prompt_tokens: number; completion_tokens: number; total_tokens: number; daily_limit: number;
+};
+type AIBriefing = {
+  session_day: string; model: string; headline: string;
+  regime_bias: "bullish" | "neutral" | "defensive";
+  market_view: string; key_decisions: string[]; risk_watch: string[]; bot_comparison: string;
+  tokens: number; created_at: string;
+};
+type AIDecision = {
+  id: number; session_day: string; symbol: string;
+  kind: "entry_review" | "position_watch" | "committee";
+  model: string; decision: string; conviction: number | null; sl_tighten: boolean;
+  payload: Record<string, unknown>; tokens: number; created_at: string;
+};
+type Overview = {
+  bots: BotSummary[]; last_run: RunInfo | null; running: boolean; regime: string;
+  ai_status?: AIStatus; briefing?: AIBriefing | null;
+  recent_orders?: TradeOrder[];
+};
+type OpenPosition = {
+  symbol: string; sector: string; qty: number; avg_cost: number; entry_px: number; entry_day: string;
+  close: number; high: number; market_value: number; unrealized: number; unrealized_pct: number | null;
+  stop_px: number; target_px: number; trailing_px: number | null;
+  hold_days: number; time_stop_days: number; entry_reason: string; score_detail: Record<string, unknown> | null;
+};
+type BotDetail = {
+  bot: BotSummary;
+  live_marks: { day: string; equity: number; cash: number; spy_return: number | null; drawdown: number; regime: string }[];
+  positions: OpenPosition[];
+  pending_orders: { symbol: string; side: "buy" | "sell"; signal_day: string; exit_kind?: string; reason: string }[];
+  top_candidates: { symbol: string; sector: string; score: number; price: number; atr: number; detail: Record<string, unknown> }[];
+  orders: TradeOrder[];
+  live_exit_breakdown: ExitStats;
+  ai_decisions?: AIDecision[];
+  backtest_summary: BacktestSummary | null;
+  backtest_curve: [number, number, number][];
+};
+
+type SubTab = "queue" | "ai";
+type TradeView = "live" | "backtest";
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const numFmt = new Intl.NumberFormat("ko-KR");
+const money = (n?: number | null) => n == null ? "—" : usd.format(n);
+const fmtPct = (n?: number | null, digits = 2) => n == null ? "—" : pct(n, digits);
+const clamp = (v: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v));
+
+const REGIME_LABEL: Record<string, string> = {
+  risk_on: "Risk-On 상승 국면", caution: "주의 · 변동성 확대", risk_off: "Risk-Off 방어 국면", unknown: "국면 파악 중",
+};
+const STATUS_LABEL: Record<BotSummary["status"], string> = {
+  active: "자동 운용", paused: "일시정지", halted: "낙폭 정지",
+};
+const EXIT_LABEL: Record<string, string> = {
+  tp: "익절 (TP)", sl: "손절 (SL)", trailing: "트레일링", time_stop: "타임스톱",
+  signal: "신호 청산", regime: "국면 전환", fundamental: "실적 악화", ai_risk: "AI 리스크", kill_switch: "킬스위치",
+};
+const AI_KIND_LABEL: Record<AIDecision["kind"], string> = {
+  entry_review: "진입 심의", position_watch: "보유 감시", committee: "투자위원회",
+};
+const AI_DEC_LABEL: Record<string, string> = {
+  approve: "승인", caution: "주의", veto: "거부",
+  hold: "유지", tighten_stop: "손절 강화", exit: "청산 권고",
+  select: "선정 완료", hold_cash: "현금 대기",
+};
+const BIAS_LABEL: Record<AIBriefing["regime_bias"], string> = {
+  bullish: "우호적", neutral: "중립", defensive: "방어적",
+};
+const SIDE_LABEL: Record<BotDetail["orders"][number]["side"], string> = {
+  buy: "매수", sell: "매도", dividend: "배당", split: "분할",
+};
+
+function fmtDetail(detail: Record<string, unknown> | null | undefined) {
+  if (!detail) return "—";
+  return Object.entries(detail).map(([k, v]) => {
+    if (v == null) return null;
+    if (typeof v === "number") return `${k} ${Number.isInteger(v) ? v : v.toFixed(3)}`;
+    return `${k} ${String(v)}`;
+  }).filter(Boolean).join(", ");
+}
+
+function BracketGauge({ pos }: { pos: OpenPosition }) {
+  const stop = pos.stop_px;
+  const target = pos.target_px;
+  const span = target - stop;
+  if (!(span > 0)) {
+    return <p className="hint">손절 {money(stop)}, 익절 {money(target)}</p>;
+  }
+  const at = (price: number) => clamp(((price - stop) / span) * 100);
+  const entryAt = at(pos.entry_px);
+  const closeAt = at(pos.close);
+  const trailAt = pos.trailing_px != null ? at(pos.trailing_px) : null;
+  const gain = pos.close >= pos.entry_px;
+  const fillLeft = Math.min(entryAt, closeAt);
+  const fillWidth = Math.max(1.2, Math.abs(closeAt - entryAt));
+
+  return <div className="ap-bracket" role="img" aria-label={`손절 ${money(stop)}, 진입 ${money(pos.entry_px)}, 현재 ${money(pos.close)}, 익절 ${money(target)}`}>
+    <div className="ap-bracket-track">
+      <div className={`ap-bracket-span ${gain ? "up" : "down"}`} style={{ left: `${fillLeft}%`, width: `${fillWidth}%` }} />
+      <span className="ap-tick entry" style={{ left: `${entryAt}%` }} title={`진입 ${money(pos.entry_px)}`} />
+      {trailAt != null && <span className="ap-tick trail" style={{ left: `${trailAt}%` }} title={`트레일링 ${money(pos.trailing_px)}`} />}
+      <span className={`ap-dot ${gain ? "up" : "down"}`} style={{ left: `${closeAt}%` }} title={`현재 ${money(pos.close)}`} />
+    </div>
+    <div className="ap-bracket-labels num">
+      <span className="down">손절 {money(stop)}</span>
+      <span>진입 {money(pos.entry_px)}{pos.trailing_px != null && <em className="ap-trail-label"> · 추적 {money(pos.trailing_px)}</em>}</span>
+      <span className="up">익절 {money(target)}</span>
+    </div>
+  </div>;
+}
+
+export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
+  const [data, setData] = useState<Overview>();
+  const [selectedId, setSelectedId] = useState<number>();
+  const [detail, setDetail] = useState<BotDetail>();
+  const [chartMode, setChartMode] = useState<"backtest" | "live">("backtest");
+  const [subTab, setSubTab] = useState<SubTab>("queue");
+  const [tradeView, setTradeView] = useState<TradeView>("live");
+  const autoTradeBotRef = useRef<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const theme = document.documentElement.dataset.theme ?? "dark";
+
+  useEffect(() => {
+    let active = true;
+    const load = () => getJSON<Overview>("/desk/autopilot")
+      .then(res => {
+        if (!active) return;
+        setData(res);
+        setSelectedId(prev => prev && res.bots.some(b => b.id === prev) ? prev : res.bots[0]?.id);
+      })
+      .catch(err => { if (active) setError((err as Error).message); });
+    void load();
+    const timer = window.setInterval(load, 60000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [revision]);
+
+  useEffect(() => {
+    if (!selectedId) { setDetail(undefined); return; }
+    let active = true;
+    getJSON<BotDetail>(`/desk/autopilot/bots/${selectedId}`)
+      .then(d => {
+        if (!active) return;
+        setDetail(d);
+        if (autoTradeBotRef.current !== d.bot.id) {
+          autoTradeBotRef.current = d.bot.id;
+          const btLen = d.backtest_summary?.recent_orders?.length ?? 0;
+          setTradeView(d.orders.length > 0 ? "live" : btLen > 0 ? "backtest" : "live");
+        }
+      })
+      .catch(err => { if (active) setError((err as Error).message); });
+    return () => { active = false; };
+  }, [selectedId, revision]);
+
+  async function runAction(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try { await fn(); setRevision(r => r + 1); }
+    catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  const btLines = useMemo<{ a: Point[]; b: Point[] } | null>(() => {
+    if (!detail || detail.backtest_curve.length < 2) return null;
+    return {
+      a: detail.backtest_curve.map(([t, v]) => [t, v]),
+      b: detail.backtest_curve.map(([t, , s]) => [t, s]),
+    };
+  }, [detail]);
+
+  const liveLines = useMemo<{ a: Point[]; b: Point[] } | null>(() => {
+    if (!detail || detail.live_marks.length < 2) return null;
+    const cap = detail.bot.capital;
+    return {
+      a: detail.live_marks.map(m => [Date.parse(m.day) / 1000, m.equity / cap]),
+      b: detail.live_marks.map(m => [Date.parse(m.day) / 1000, 1 + (m.spy_return ?? 0)]),
+    };
+  }, [detail]);
+
+  const leagueMaxAbs = useMemo(() => {
+    const vals = (data?.bots ?? []).map(b => Math.abs(b.live_ret ?? b.backtest_summary?.cagr ?? 0));
+    return Math.max(0.1, ...vals);
+  }, [data?.bots]);
+
+  const alert = error && <div className="banner error" role="alert">{error}
+    <button className="btn" onClick={() => { setError(""); setRevision(r => r + 1); }}>다시 조회</button></div>;
+
+  if (!data) return alert || <p role="status" className="ap-loading">완전 자동매매 현황을 불러오는 중입니다.</p>;
+
+  const run = data.last_run;
+  const ai = data.ai_status;
+  const aiRatio = ai && ai.daily_limit > 0 ? clamp((ai.total_tokens / ai.daily_limit) * 100) : 0;
+  const activeLines = chartMode === "live" ? liveLines : btLines;
+  const exitKeys = [...new Set([
+    ...Object.keys(detail?.backtest_summary?.exit_breakdown ?? {}),
+    ...Object.keys(detail?.live_exit_breakdown ?? {}),
+  ])];
+  const maxExitAbs = Math.max(
+    0.05,
+    ...exitKeys.flatMap(k => [
+      Math.abs(detail?.backtest_summary?.exit_breakdown?.[k]?.avg_ret ?? 0),
+      Math.abs(detail?.live_exit_breakdown?.[k]?.avg_ret ?? 0),
+    ]),
+  );
+
+  const aiDecisions = detail?.ai_decisions ?? [];
+  const approveCount = aiDecisions.filter(d => d.kind === "entry_review" && d.decision === "approve").length;
+  const vetoCount = aiDecisions.filter(d => d.kind === "entry_review" && d.decision === "veto").length;
+  const watchCount = aiDecisions.filter(d => d.kind === "position_watch").length;
+  const maxCandScore = Math.max(0.1, ...(detail?.top_candidates ?? []).map(c => Math.abs(c.score)));
+  const crossBotOrders = data.recent_orders ?? [];
+  const btOrders = detail?.backtest_summary?.recent_orders ?? [];
+  const liveOrders = detail?.orders ?? [];
+  const shownOrders = tradeView === "live" ? liveOrders : btOrders;
+
+  return <section className="ap">
+    <header className="ap-command">
+      <div className="ap-command-left">
+        <h2>완전 자동매매</h2>
+        <span className={`ap-regime ${data.regime}`}>
+          <i className="ap-dot-live" aria-hidden="true" />
+          {REGIME_LABEL[data.regime] ?? data.regime}
+        </span>
+        <div className="ap-meta num">
+          <span>유니버스 <b>{run?.universe_size ?? "—"}</b>종목</span>
+          <span>기준 거래일 <b>{run?.session_day ?? "대기"}</b></span>
+          {run?.finished_at && <span>최근 실행 {dateTime(run.finished_at)}</span>}
+        </div>
+      </div>
+
+      <div className="ap-command-right">
+        {ai && <div className={`ap-token-box ${ai.enabled ? "on" : "off"}`}>
+          <div className="ap-token-top">
+            <span>{ai.enabled ? ai.model : "AI 비활성 (키 미설정)"}</span>
+            {ai.enabled && <b className="num">{numFmt.format(ai.total_tokens)} / {numFmt.format(ai.daily_limit)}</b>}
+          </div>
+          {ai.enabled && <div className="ap-token-bar" aria-hidden="true"><span style={{ width: `${aiRatio}%` }} /></div>}
+        </div>}
+        <button className="btn" disabled={busy || data.running} onClick={() => void runAction(async () => {
+          const res = await getJSON<{ overview: Overview }>("/desk/autopilot/run", { method: "POST", signal: AbortSignal.timeout(120_000) });
+          setData(res.overview);
+        })}>{data.running ? "점검 중…" : "지금 점검"}</button>
+        <button className="btn" disabled={busy} onClick={() => void runAction(async () => {
+          const res = await getJSON<{ overview: Overview }>("/desk/autopilot/backtest", { method: "POST", signal: AbortSignal.timeout(180_000) });
+          setData(res.overview);
+        })}>백테스트 갱신</button>
+      </div>
+    </header>
+
+    {run?.error && <div className="banner error" role="alert">최근 자동 실행 오류: {run.error}</div>}
+    {alert}
+
+    <div className="ap-hero">
+      <div className="ap-panel ap-league">
+        <div className="ap-rule-head">
+          <h3>전략 봇 비교 리그</h3>
+          <span className="hint">봇마다 가상 원금 $100,000 독립 운용</span>
+        </div>
+        {!data.bots.length ? <p role="status" className="hint ap-pad">초기 전략 봇 생성 및 첫 백테스트·선별을 준비하고 있습니다.</p>
+          : <div className="ap-league-list">
+            {data.bots.map(b => {
+              const bt = b.backtest_summary;
+              const metricVal = b.days_elapsed >= 2 && b.live_ret != null ? b.live_ret : (bt?.cagr ?? 0);
+              const barPct = clamp((Math.abs(metricVal) / leagueMaxAbs) * 100, 2, 100);
+              const selected = b.id === selectedId;
+              return <button key={b.id} type="button" className={`ap-bot-row${selected ? " on" : ""}`}
+                aria-pressed={selected} onClick={() => setSelectedId(b.id)}>
+                <div className="ap-bot-top">
+                  <div className="ap-bot-name">
+                    <b>{b.name}</b>
+                    {b.config.use_ai && <span className="ap-tag-ai">GPT-5.4-mini</span>}
+                    <span className={`ap-status ${b.status}`}>{STATUS_LABEL[b.status]}</span>
+                  </div>
+                  <div className="ap-bot-counts num">
+                    <span>보유 {b.open_positions}/{b.config.max_positions}</span>
+                    {b.pending_count > 0 && <span className="ap-pending-pill">예정 {b.pending_count}</span>}
+                  </div>
+                </div>
+                <div className="ap-bot-metrics num">
+                  <div className="ap-metric-main">
+                    <small>현실 수익률</small>
+                    <strong className={dirClass(b.live_ret ?? 0, 0)}>{fmtPct(b.live_ret)}</strong>
+                  </div>
+                  <div>
+                    <small>SPY 대비</small>
+                    <span className={dirClass(b.vs_spy ?? 0, 0)}>{fmtPct(b.vs_spy)}</span>
+                  </div>
+                  <div>
+                    <small>3년 BT 연환산</small>
+                    <span className={dirClass(bt?.cagr ?? 0, 0)}>{fmtPct(bt?.cagr)}</span>
+                  </div>
+                  <div>
+                    <small>후반 1년 OOS</small>
+                    <span className={dirClass(bt?.oos_ret ?? 0, 0)}>{fmtPct(bt?.oos_ret)}</span>
+                  </div>
+                  <div>
+                    <small>MDD</small>
+                    <span>{fmtPct(b.days_elapsed > 0 ? b.live_mdd : bt?.drawdown)}</span>
+                  </div>
+                </div>
+                <div className="ap-relbar" aria-hidden="true">
+                  <span className={metricVal >= 0 ? "up" : "down"} style={{ width: `${barPct}%` }} />
+                </div>
+              </button>;
+            })}
+          </div>}
+      </div>
+
+      <aside className="ap-rail">
+        <div className="ap-panel">
+          <div className="ap-rule-head">
+            <h3>자동 매매 의사결정 흐름</h3>
+            <span className="hint">{data.running ? "실행 중" : "장 마감 후 자동"}</span>
+          </div>
+          <ol className="ap-pipeline">
+            <li>
+              <span className="ap-step-num">1</span>
+              <div>
+                <b>시장 유니버스 1차 선별</b>
+                <p>{run?.universe_size ?? "—"}종목 중 유동성·추세·변동성 조건을 통과한 상위 후보 추출</p>
+              </div>
+            </li>
+            <li>
+              <span className="ap-step-num">2</span>
+              <div>
+                <b>GPT-5.4-mini 뉴스·위원회 심의</b>
+                <p>{ai?.enabled
+                  ? `최근 기록 기준 승인 ${approveCount} · 거부 ${vetoCount} · 보유 감시 ${watchCount}`
+                  : "OPENAI_API_KEY 연결 시 악재 거부(Veto) 및 포트폴리오 심의 가동"}</p>
+              </div>
+            </li>
+            <li>
+              <span className="ap-step-num">3</span>
+              <div>
+                <b>ATR 위험 사이징 & 다음 시가 진입</b>
+                <p>거래당 허용 손실·섹터 분산(최대 2종목)·AI 확신도로 수량 자동 계산</p>
+              </div>
+            </li>
+            <li>
+              <span className="ap-step-num">4</span>
+              <div>
+                <b>자동 브래킷 청산 & 악재 감시</b>
+                <p>손절(SL)·익절(TP)·트레일링 스톱·타임스톱·MDD 킬스위치 자동 집행</p>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div className="ap-panel ap-briefing">
+          <div className="ap-rule-head">
+            <h3>오늘의 AI CIO 브리핑</h3>
+            {data.briefing && <span className={`ap-bias ${data.briefing.regime_bias}`}>{BIAS_LABEL[data.briefing.regime_bias]}</span>}
+          </div>
+          {data.briefing ? <>
+            <h4 className="ap-briefing-title">{data.briefing.headline}</h4>
+            <p className="ap-briefing-view">{data.briefing.market_view}</p>
+            {data.briefing.key_decisions.length > 0 && <ul className="ap-brief-list">
+              {data.briefing.key_decisions.map((x, i) => <li key={i}>{x}</li>)}
+            </ul>}
+            {data.briefing.risk_watch.length > 0 && <div className="ap-brief-risk">
+              <strong>리스크 점검</strong>
+              <ul>{data.briefing.risk_watch.map((x, i) => <li key={i}>{x}</li>)}</ul>
+            </div>}
+            <p className="ap-brief-foot">{data.briefing.bot_comparison}</p>
+            <footer className="ap-source num">{data.briefing.session_day} · {data.briefing.model} · {numFmt.format(data.briefing.tokens)} 토큰</footer>
+          </> : <p className="hint">첫 장 마감 정산 사이클이 완료되면 GPT-5.4-mini가 시장 국면, 5개 봇 비교, 핵심 심의 내역을 요약해 표시합니다.</p>}
+        </div>
+      </aside>
+    </div>
+
+    {crossBotOrders.length > 0 && <section className="ap-panel ap-recent-strip">
+      <div className="ap-rule-head">
+        <h3>전체 봇 최근 실시간 매매 기록</h3>
+        <span className="hint num">최신 {crossBotOrders.length}건</span>
+      </div>
+      <div className="table-wrap"><table className="table compact">
+        <thead><tr>{["체결일", "봇", "종목", "구분", "유형", "수량", "체결가", "손익", "사유"].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+        <tbody>{crossBotOrders.map((o, i) => <tr key={`${o.bot_id ?? i}-${o.fill_day}-${o.symbol}-${o.side}-${i}`}>
+          <td>{o.fill_day}</td>
+          <td>{o.bot_name ? <button type="button" className="btn ghost" onClick={() => o.bot_id && setSelectedId(o.bot_id)}>{o.bot_name}</button> : "—"}</td>
+          <th scope="row"><button type="button" className="btn ghost" onClick={() => onPick(o.symbol)}>{o.symbol}</button></th>
+          <td className={o.side === "buy" ? "up" : o.side === "sell" ? "down" : ""}>{SIDE_LABEL[o.side]}</td>
+          <td>{o.exit_kind ? (EXIT_LABEL[o.exit_kind] ?? o.exit_kind) : (o.status === "skipped" ? "보류" : "—")}</td>
+          <td className="num">{o.qty}</td>
+          <td className="num">{money(o.fill_px)}</td>
+          <td className={`num ${dirClass(o.pnl ?? 0, 0)}`}>{money(o.pnl)}</td>
+          <td className="ap-wrap-cell">{o.reason}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </section>}
+
+    {detail && <div className="ap-panel ap-desk">
+      <div className="ap-desk-head">
+        <div>
+          <h3>{detail.bot.name}</h3>
+          <p className="hint">{detail.bot.description}</p>
+        </div>
+        <div className="ap-actions">
+          <span className={`ap-status ${detail.bot.status}`}>{STATUS_LABEL[detail.bot.status]}</span>
+          {detail.bot.status === "active"
+            ? <button className="btn" disabled={busy} onClick={() => void runAction(async () => {
+              const updated = await getJSON<BotDetail>(`/desk/autopilot/bots/${detail.bot.id}/status`, {
+                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "paused" }),
+              });
+              setDetail(updated);
+            })}>일시정지</button>
+            : <button className="btn primary" disabled={busy} onClick={() => void runAction(async () => {
+              const updated = await getJSON<BotDetail>(`/desk/autopilot/bots/${detail.bot.id}/status`, {
+                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "active" }),
+              });
+              setDetail(updated);
+            })}>운용 재개</button>}
+        </div>
+      </div>
+
+      {detail.bot.halt_reason && <div className="banner error" role="alert">킬스위치 정지: {detail.bot.halt_reason}</div>}
+      {detail.bot.warning && <div className="banner" role="status">{detail.bot.warning}</div>}
+
+      <div className="ap-chips num">
+        <span>최대 {detail.bot.config.max_positions}종목 (섹터당 {detail.bot.config.max_per_sector})</span>
+        <span>위험 {detail.bot.config.risk_per_trade_pct}% / 비중 한도 {detail.bot.config.max_weight_pct}%</span>
+        <span>손절 ATR×{detail.bot.config.sl_atr_mult} (최대 -{detail.bot.config.sl_hard_pct}%)</span>
+        <span>익절 ATR×{detail.bot.config.tp_atr_mult} (최대 +{detail.bot.config.tp_hard_pct}%)</span>
+        <span>트레일링 +{detail.bot.config.trail_activate_pct}% 이후 ATR×{detail.bot.config.trail_atr_mult}</span>
+        <span>타임스톱 {detail.bot.config.time_stop_days}일 (&lt;{detail.bot.config.time_stop_min_ret}%)</span>
+        {detail.bot.config.max_drawdown_pct != null && <span>킬스위치 MDD -{detail.bot.config.max_drawdown_pct}%</span>}
+      </div>
+
+      <div className="ap-kpis num">
+        <div className="ap-kpi">
+          <span className="ap-kpi-label">현실 총자산 · 수익률</span>
+          <strong className={dirClass(detail.bot.live_ret ?? 0, 0)}>{fmtPct(detail.bot.live_ret)}</strong>
+          <small>{money(detail.bot.equity)} (현금 {money(detail.bot.cash)})</small>
+          <small>SPY 대비 {fmtPct(detail.bot.vs_spy)} / {detail.bot.days_elapsed}거래일</small>
+        </div>
+        <div className="ap-kpi">
+          <span className="ap-kpi-label">3년 백테스트 기대치</span>
+          <strong className={dirClass(detail.backtest_summary?.cagr ?? 0, 0)}>{fmtPct(detail.backtest_summary?.cagr)}</strong>
+          <small>후반 1년 OOS {fmtPct(detail.backtest_summary?.oos_ret)} (초과 {fmtPct(detail.backtest_summary?.oos_excess)})</small>
+          <small>{detail.bot.key === "ai_hybrid_leader" ? "계량 기준선 · AI 심의는 현실부터 반영" : `샤프 ${detail.backtest_summary?.sharpe?.toFixed(2) ?? "—"} / ${detail.backtest_summary?.universe_size ?? "—"}종목`}</small>
+        </div>
+        <div className="ap-kpi">
+          <span className="ap-kpi-label">최대 낙폭 (MDD)</span>
+          <strong className={dirClass(detail.bot.live_mdd ?? 0, 0)}>{fmtPct(detail.bot.live_mdd)}</strong>
+          <small>백테스트 MDD {fmtPct(detail.backtest_summary?.drawdown)}</small>
+          <small>킬스위치 한도 {detail.bot.config.max_drawdown_pct != null ? `-${detail.bot.config.max_drawdown_pct}%` : "없음"}</small>
+        </div>
+        <div className="ap-kpi">
+          <span className="ap-kpi-label">거래 품질 (청산 기준)</span>
+          <strong>{detail.backtest_summary?.win_rate != null ? pct(detail.backtest_summary.win_rate, 1, false) : "—"}</strong>
+          <small>손익비 {detail.backtest_summary?.profit_factor?.toFixed(2) ?? "—"} ({detail.backtest_summary?.closed_trades ?? 0}건)</small>
+          <small>평균 {fmtPct(detail.backtest_summary?.avg_win_pct, 1)} / {fmtPct(detail.backtest_summary?.avg_loss_pct, 1)}</small>
+        </div>
+      </div>
+
+      <div className="ap-viz-pair">
+        <div className="ap-viz-chart">
+          <div className="ap-rule-head">
+            <h4>누적 수익 비교</h4>
+            <div className="ap-seg" role="group" aria-label="차트 기간 선택">
+              <button type="button" aria-pressed={chartMode === "backtest"} onClick={() => setChartMode("backtest")}>3년 백테스트</button>
+              <button type="button" aria-pressed={chartMode === "live"} onClick={() => setChartMode("live")}>현실 검증</button>
+            </div>
+          </div>
+          {activeLines
+            ? <EquityChart a={activeLines.a} b={activeLines.b} aLabel={detail.bot.name} bLabel="SPY" theme={theme} />
+            : <div className="ap-chart-empty" role="status">
+              {chartMode === "live" ? "실시간 정산이 2거래일 이상 쌓이면 현실 검증 곡선이 그려집니다." : "백테스트 곡선을 계산하는 중입니다."}
+            </div>}
+          <footer className="ap-source">자료: 확정 일봉 기준(조정가 백테스트, 무조정가+배당·분할 현실 원장). 편도 수수료·슬리피지 각 5bp.</footer>
+        </div>
+
+        <div className="ap-viz-exits">
+          <div className="ap-rule-head">
+            <h4>청산 사유별 수익 기여</h4>
+            <span className="hint">평균 수익률</span>
+          </div>
+          {exitKeys.length ? <div className="ap-exit-list">
+            {exitKeys.map(k => {
+              const b = detail.backtest_summary?.exit_breakdown?.[k];
+              const l = detail.live_exit_breakdown?.[k];
+              const avg = l?.avg_ret ?? b?.avg_ret ?? 0;
+              const width = clamp((Math.abs(avg) / maxExitAbs) * 50, 2, 50);
+              return <div key={k} className="ap-exit-row num">
+                <div className="ap-exit-top">
+                  <b>{EXIT_LABEL[k] ?? k}</b>
+                  <span className="ap-exit-meta">
+                    BT {b?.n ?? 0}건 ({b ? fmtPct(b.avg_ret, 1) : "—"}) · 현실 {l?.n ?? 0}건 ({l ? fmtPct(l.avg_ret, 1) : "—"})
+                  </span>
+                </div>
+                <div className="ap-divbar" aria-hidden="true">
+                  <span className="mid" />
+                  <span className={`fill ${avg >= 0 ? "up" : "down"}`}
+                    style={avg >= 0 ? { left: "50%", width: `${width}%` } : { right: "50%", width: `${width}%` }} />
+                </div>
+              </div>;
+            })}
+          </div> : <p className="hint ap-pad">청산 이력이 쌓이면 TP·SL·트레일링·타임스톱 기여도가 표시됩니다.</p>}
+        </div>
+      </div>
+
+      <section className="ap-positions">
+        <div className="ap-rule-head">
+          <h4>현재 보유 포지션 & 브래킷 범위</h4>
+          <span className="hint num">{detail.positions.length} / {detail.bot.config.max_positions}종목</span>
+        </div>
+        {detail.positions.length ? <div className="ap-pos-list">
+          {detail.positions.map(p => <article key={p.symbol} className="ap-pos-row">
+            <div className="ap-pos-info">
+              <div className="ap-pos-title">
+                <button type="button" className="ap-sym-btn" onClick={() => onPick(p.symbol)}>{p.symbol}</button>
+                <span className="hint">{p.sector}</span>
+                <span className="hint num">{p.qty}주 · {p.hold_days}/{p.time_stop_days}일</span>
+              </div>
+              <p className="ap-pos-reason">{p.entry_reason || "자동 선정 진입"}</p>
+            </div>
+            <BracketGauge pos={p} />
+            <div className="ap-pos-pnl num">
+              <strong className={dirClass(p.unrealized, 0)}>{fmtPct(p.unrealized_pct)}</strong>
+              <span className={dirClass(p.unrealized, 0)}>{money(p.unrealized)}</span>
+              <small>현재 {money(p.close)}</small>
+            </div>
+          </article>)}
+        </div> : <p className="hint ap-pad">현재 보유 중인 포지션이 없습니다. 다음 장 마감 후 선별 조건을 통과한 종목이 자동 편입됩니다.</p>}
+      </section>
+
+      <section className="ap-trades">
+        <div className="ap-rule-head">
+          <h4>매매 기록</h4>
+          <div className="ap-seg" role="group" aria-label="매매 기록 구분">
+            <button type="button" aria-pressed={tradeView === "live"} onClick={() => setTradeView("live")}>
+              실시간 매매 기록 ({liveOrders.length}건)
+            </button>
+            <button type="button" aria-pressed={tradeView === "backtest"} onClick={() => setTradeView("backtest")}>
+              3년 백테스트 매매 기록 ({btOrders.length}건)
+            </button>
+          </div>
+        </div>
+        {shownOrders.length ? <div className="table-wrap"><table className="table compact">
+          <thead><tr>{["신호일", "체결일", "종목", "구분", "유형", "수량", "시가", "체결가", "수수료", "손익", "수익률", "사유"].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+          <tbody>{shownOrders.map((o, i) => <tr key={o.id ?? `${tradeView}-${o.fill_day}-${o.symbol}-${o.side}-${i}`}>
+            <td>{o.signal_day}</td><td>{o.fill_day}</td>
+            <th scope="row"><button type="button" className="btn ghost" onClick={() => onPick(o.symbol)}>{o.symbol}</button></th>
+            <td className={o.side === "buy" ? "up" : o.side === "sell" ? "down" : ""}>{SIDE_LABEL[o.side]}</td>
+            <td>{o.exit_kind ? (EXIT_LABEL[o.exit_kind] ?? o.exit_kind) : (o.status === "skipped" ? "보류" : "—")}</td>
+            <td className="num">{o.qty}</td><td className="num">{money(o.open_px)}</td><td className="num">{money(o.fill_px)}</td><td className="num">{money(o.fee)}</td>
+            <td className={`num ${dirClass(o.pnl ?? 0, 0)}`}>{money(o.pnl)}</td>
+            <td className={`num ${dirClass(o.pnl_pct ?? 0, 0)}`}>{o.pnl_pct != null ? fmtPct(o.pnl_pct) : "—"}</td>
+            <td className="ap-wrap-cell">{o.reason}</td>
+          </tr>)}</tbody>
+        </table></div> : <p className="hint ap-pad">
+          {tradeView === "live"
+            ? "실시간 체결은 봇 등록 이후 다음 미국 정규장 시가(09:30 NY)부터 자동 기록됩니다."
+            : "저장된 백테스트 매매 기록이 없습니다. 상단 '백테스트 갱신'을 누르면 최근 120건의 가상 체결 내역이 채워집니다."}
+        </p>}
+      </section>
+
+      <div className="ap-subtabs" role="tablist" aria-label="자동매매 상세 기록">
+        <button role="tab" aria-selected={subTab === "queue"} onClick={() => setSubTab("queue")}>
+          예정 주문 · 오늘의 자동 후보 <span className="num">{detail.pending_orders.length + detail.top_candidates.length}</span>
+        </button>
+        <button role="tab" aria-selected={subTab === "ai"} onClick={() => setSubTab("ai")}>
+          AI 심의 · 거부 · 감시 <span className="num">{aiDecisions.length}</span>
+        </button>
+      </div>
+
+      {subTab === "queue" && <div className="ap-subpanel">
+        {detail.pending_orders.length > 0 && <div className="table-wrap"><table className="table compact">
+          <caption>다음 정규장 시가 예정 주문</caption>
+          <thead><tr><th>종목</th><th>구분</th><th>신호일</th><th>유형</th><th>사유</th></tr></thead>
+          <tbody>{detail.pending_orders.map((o, i) => <tr key={i}>
+            <th scope="row"><button type="button" className="btn ghost" onClick={() => onPick(o.symbol)}>{o.symbol}</button></th>
+            <td className={o.side === "buy" ? "up" : "down"}>{o.side === "buy" ? "매수" : "매도"}</td>
+            <td>{o.signal_day}</td><td>{o.exit_kind ? (EXIT_LABEL[o.exit_kind] ?? o.exit_kind) : "신규 진입"}</td>
+            <td className="ap-wrap-cell">{o.reason}</td>
+          </tr>)}</tbody>
+        </table></div>}
+
+        {detail.top_candidates.length > 0 ? <div className="table-wrap"><table className="table compact">
+          <caption>오늘의 자동 선별 상위 후보 (Top 10)</caption>
+          <thead><tr><th>순위</th><th>종목</th><th>업종</th><th>선별 점수</th><th>종가</th><th>ATR(14)</th><th>세부 근거</th></tr></thead>
+          <tbody>{detail.top_candidates.map((c, idx) => <tr key={c.symbol}>
+            <td>{idx + 1}</td>
+            <th scope="row"><button type="button" className="btn ghost" onClick={() => onPick(c.symbol)}>{c.symbol}</button></th>
+            <td>{c.sector}</td>
+            <td className="ap-score-cell">
+              <b>{c.score.toFixed(3)}</b>
+              <span className="ap-mini-bar" aria-hidden="true"><i style={{ width: `${clamp((Math.abs(c.score) / maxCandScore) * 100, 6, 100)}%` }} /></span>
+            </td>
+            <td>{money(c.price)}</td><td>{money(c.atr)}</td>
+            <td className="ap-wrap-cell">{fmtDetail(c.detail)}</td>
+          </tr>)}</tbody>
+        </table></div> : <p className="hint ap-pad">첫 장 마감 정산 후 오늘의 자동 선별 상위 후보가 표시됩니다.</p>}
+      </div>}
+
+      {subTab === "ai" && <div className="ap-subpanel">
+        {aiDecisions.length ? <div className="table-wrap"><table className="table compact">
+          <caption>GPT-5.4-mini 심의 · 거부(Veto) · 보유 감시 기록</caption>
+          <thead><tr><th>거래일</th><th>종목</th><th>구분</th><th>판정</th><th>확신도</th><th>손절 강화</th><th>근거 · 리스크 · 철회 조건</th></tr></thead>
+          <tbody>{aiDecisions.map(d => {
+            const p = d.payload;
+            const flags = Array.isArray(p.risk_flags) ? (p.risk_flags as string[]).join(", ") : "";
+            const text = String(p.thesis || p.reason || p.rationale || p.catalyst || "—");
+            const inv = p.invalidation ? ` / 철회: ${String(p.invalidation)}` : "";
+            const sel = Array.isArray(p.selected_symbols) && p.selected_symbols.length > 0 ? `선정: ${(p.selected_symbols as string[]).join(", ")} / ` : "";
+            return <tr key={d.id}>
+              <td>{d.session_day}</td>
+              <th scope="row">{d.symbol === "__PORTFOLIO__" ? "포트폴리오" : <button type="button" className="btn ghost" onClick={() => onPick(d.symbol)}>{d.symbol}</button>}</th>
+              <td>{AI_KIND_LABEL[d.kind]}</td>
+              <td><span className={`ap-ai-dec ${d.decision}`}>{AI_DEC_LABEL[d.decision] ?? d.decision}</span></td>
+              <td>{d.conviction != null ? pct(d.conviction, 0, false) : "—"}</td>
+              <td>{d.sl_tighten ? "적용" : "—"}</td>
+              <td className="ap-wrap-cell">{sel}{text}{flags && ` [${flags}]`}{inv}</td>
+            </tr>;
+          })}</tbody>
+        </table></div> : <p className="hint ap-pad">이 봇의 AI 심의 기록이 아직 없습니다. `AI 하이브리드 모멘텀` 봇은 장 마감 후 자동 심의를 실행합니다.</p>}
+      </div>}
+    </div>}
+  </section>;
+}

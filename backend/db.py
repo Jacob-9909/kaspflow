@@ -25,7 +25,7 @@ CACHE_WAIT_S = 3.0   # 캐시 읽기·쓰기가 DB 연결을 기다리는 시간
 
 class DB:
     def __init__(self, dsn: str | None = None):
-        self.pool = ConnectionPool(dsn or conninfo(), min_size=1, max_size=6, open=False,
+        self.pool = ConnectionPool(dsn or conninfo(), min_size=1, max_size=10, open=False,
                                    kwargs={"autocommit": True}, timeout=10)
 
     def open(self) -> None:

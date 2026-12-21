@@ -278,7 +278,9 @@ def _marks(df, targets, started, capital, previous=None):
         signal_day, state = previous
         cash, qty, hold, target = Decimal(state["cash"]), state["qty"], state["hold"], state["target"]
         residual = Decimal(state["residual"])
-    for d, raw, close, want in zip(df.index, df.Open, df.Close, targets, strict=True):
+    divs = df["Dividends"].tolist() if "Dividends" in df else [0.0] * len(df)
+    splits = df["Stock Splits"].tolist() if "Stock Splits" in df else [0.0] * len(df)
+    for d, raw, close, want, div_val, split_val in zip(df.index, df.Open, df.Close, targets, divs, splits, strict=True):
         day = d.date()
         if signal_day and day <= signal_day:
             continue
@@ -286,6 +288,22 @@ def _marks(df, targets, started, capital, previous=None):
         end = Decimal(str(close))
         if not all(x.is_finite() and x > 0 for x in (price, end)):
             raise ValueError("일봉 가격 오류")
+        if split_val and pd.notna(split_val) and float(split_val) > 0:
+            ratio = Decimal(str(split_val))
+            if qty > 0:
+                exact = Decimal(qty) * ratio
+                qty = int(exact)
+                cash += (exact - qty) * price
+            if hold:
+                exact_h = Decimal(hold) * ratio
+                hold = int(exact_h)
+                residual += (exact_h - hold) * price
+        if div_val and pd.notna(div_val) and float(div_val) > 0:
+            div_d = Decimal(str(div_val))
+            if qty > 0:
+                cash += Decimal(qty) * div_d
+            if hold:
+                residual += Decimal(hold) * div_d
         action, count, fee, fill = None, 0, Decimal(0), None
         if datetime.combine(day, time(9, 30), NY) > started and signal_day:
             if hold is None:
@@ -326,7 +344,10 @@ def settle(db):
             last = scanner.last_session()
             if day == last:
                 continue
-            df = scanner.history(db, symbol)
+            df_sig = scanner.history(db, symbol)
+            df = scanner.history(db, symbol, adjusted=False)
+            if df_sig is None or df_sig.empty or df_sig.index[-1].date() != last:
+                raise ValueError("최신 확정 일봉 대기 중")
             if df is None or df.empty or df.index[-1].date() != last:
                 raise ValueError("최신 확정 일봉 대기 중")
             start = day or min(started.astimezone(NY).date(), last)
@@ -335,11 +356,12 @@ def settle(db):
                 if start.date() == started.astimezone(NY).date():
                     start = scanner.CALENDAR.previous_session(start)
             sessions = scanner.CALENDAR.sessions_in_range(start, last)
-            if not sessions.isin(df.index).all():
+            if not sessions.isin(df.index).all() or not sessions.isin(df_sig.index).all():
                 raise ValueError("일봉 누락으로 정산 보류")
             if state and abs(float(df.loc[str(day), "Close"]) / float(state["close"]) - 1) > 1e-6:
                 raise ValueError("이전 종가 수정으로 정산 보류")
-            targets = research.signal(db, version, df, symbol=symbol)
+            raw_targets = research.signal(db, version, df_sig, symbol=symbol)
+            targets = raw_targets.reindex(df.index) if isinstance(raw_targets, pd.Series) else raw_targets
             marks = list(_marks(df, targets, started, capital, (day, state) if day else None))
             with db.pool.connection() as c, c.transaction():
                 for session, mark in marks:

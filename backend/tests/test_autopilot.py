@@ -1,0 +1,244 @@
+"""완전 자동(Zero-Click) 가상 자동매매 엔진(autopilot) 단위 테스트."""
+import json
+import sys
+import unittest
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import autopilot as ap
+
+
+def _feat(close=100.0, sma20=98.0, sma50=95.0, sma200=90.0, rsi14=55.0, atr14=2.0,
+          ret_63=0.12, ret_126=0.25, ret_252=0.40, vol_60=0.22, dv20=50_000_000.0, rel_6m=0.10):
+    return {
+        "open": close, "high": close + 1.0, "low": close - 1.0, "close": close,
+        "sma20": sma20, "sma50": sma50, "sma200": sma200,
+        "rsi14": rsi14, "atr14": atr14, "ret_63": ret_63, "ret_126": ret_126,
+        "ret_252": ret_252, "vol_60": vol_60, "vol_20": vol_60,
+        "dollar_vol_20": dv20, "rel_6m": rel_6m,
+    }
+
+
+def _bar(o, h, l, c, dividend=0.0, split=0.0):
+    return {"open": o, "high": h, "low": l, "close": c, "dividend": dividend, "split": split}
+
+
+def _synth_df(n=300, start_px=100.0, drift=0.001, seed=0):
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range("2023-01-02", periods=n)
+    rets = drift + rng.normal(0, 0.012, n)
+    close = start_px * np.exp(np.cumsum(rets))
+    op = close * (1 + rng.normal(0, 0.003, n))
+    hi = np.maximum(op, close) * (1 + np.abs(rng.normal(0, 0.006, n)))
+    lo = np.minimum(op, close) * (1 - np.abs(rng.normal(0, 0.006, n)))
+    vol = rng.integers(500_000, 3_000_000, n).astype(float)
+    return pd.DataFrame({"Open": op, "High": hi, "Low": lo, "Close": close, "Volume": vol}, index=idx)
+
+
+class AutopilotTest(unittest.TestCase):
+    def test_score_candidates_liquidity_trend_and_ranking(self):
+        feats = {
+            "ILLIQ": _feat(dv20=1_000_000.0, rel_6m=0.50),
+            "DOWN": _feat(close=80.0, sma50=85.0, sma200=90.0, rel_6m=-0.10),
+            "MID": _feat(rel_6m=0.10, ret_63=0.08),
+            "LEAD": _feat(rel_6m=0.35, ret_63=0.22),
+            "SPY": _feat(rel_6m=0.0),
+        }
+        sectors = {"ILLIQ": "Tech", "DOWN": "Tech", "MID": "Tech", "LEAD": "Tech", "SPY": "Index"}
+        ranked = ap.score_candidates("momentum_leader", feats, sectors, "risk_on")
+        self.assertEqual([r["symbol"] for r in ranked], ["LEAD", "MID"])
+        # Risk-Off halts momentum_leader entries
+        self.assertEqual(ap.score_candidates("momentum_leader", feats, sectors, "risk_off"), [])
+
+    def test_defensive_rotation_switches_to_defensive_in_risk_off(self):
+        feats = {
+            "NVDA": _feat(close=120.0, sma50=110.0, sma200=100.0, ret_63=0.2, ret_126=0.4),
+            "GLD": _feat(close=210.0, sma50=200.0, sma200=190.0, ret_63=0.06, vol_60=0.12),
+            "TLT": _feat(close=85.0, sma50=90.0, sma200=95.0, ret_63=-0.05, vol_60=0.15),
+        }
+        sectors = {"NVDA": "Tech", "GLD": "Defensive", "TLT": "Defensive"}
+        off = ap.score_candidates("defensive_rotation", feats, sectors, "risk_off")
+        self.assertEqual([r["symbol"] for r in off], ["GLD"])
+        on = ap.score_candidates("defensive_rotation", feats, sectors, "risk_on")
+        self.assertEqual([r["symbol"] for r in on], ["NVDA"])
+
+    def test_atr_sizing_and_sector_cap(self):
+        cfg = {**ap.PRESETS["momentum_leader"]["config"], "fee_bps": 0, "slip_bps": 0, "max_per_sector": 1}
+        feats = {
+            "T1": _feat(close=100, atr14=4.0, rel_6m=0.40),
+            "T2": _feat(close=100, atr14=4.0, rel_6m=0.35),
+            "H1": _feat(close=100, atr14=4.0, rel_6m=0.30),
+        }
+        sectors = {"T1": "Tech", "T2": "Tech", "H1": "Health"}
+        m1, _, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, None, date(2026, 1, 2),
+            {s: _bar(100, 101, 99, 100) for s in feats}, feats, sectors, "risk_on",
+            capital=100000, can_trade=False,
+        )
+        # T1 & H1 queued (T2 blocked by max_per_sector=1)
+        self.assertEqual([o["symbol"] for o in m1["state"]["pending_orders"]], ["T1", "H1"])
+        m2, o2, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, m1["state"], date(2026, 1, 5),
+            {s: _bar(100, 101, 99, 100) for s in feats}, feats, sectors, "risk_on",
+            capital=100000, can_trade=True,
+        )
+        buys = {o["symbol"]: o["qty"] for o in o2 if o["side"] == "buy" and o["status"] == "filled"}
+        # sl_dist = min(2.5*4=10, 8)=8 -> risk_shares = 1500/8 = 187 <= max_weight 25000/100 = 250
+        self.assertEqual(buys, {"T1": 187, "H1": 187})
+        pos = m2["state"]["positions"]["T1"]
+        self.assertEqual(float(pos["stop_px"]), 92.0)
+        self.assertEqual(float(pos["target_px"]), 120.0)
+
+    def test_pessimistic_same_bar_stop_beats_target_and_gap_down(self):
+        cfg = {**ap.PRESETS["momentum_leader"]["config"], "fee_bps": 0, "slip_bps": 0}
+        state = ap.initial_state(100000)
+        state["pending_orders"] = [
+            {"symbol": "BOTH", "side": "buy", "signal_day": "2026-01-02", "sector": "Tech", "atr": 2.0, "reason": "t"},
+            {"symbol": "GAP", "side": "buy", "signal_day": "2026-01-02", "sector": "Health", "atr": 2.0, "reason": "t"},
+        ]
+        # Day 1: enter both at 100 (SL=95, TP=110)
+        m1, _, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, state, date(2026, 1, 5),
+            {"BOTH": _bar(100, 101, 99, 100), "GAP": _bar(100, 101, 99, 100)}, {},
+            {"BOTH": "Tech", "GAP": "Health"}, "risk_on", capital=100000, can_trade=True,
+        )
+        # Day 2: BOTH touches both SL(95) and TP(110) -> pessimistic SL wins at 95; GAP gaps down to open 88 -> fills at 88
+        _, o2, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, m1["state"], date(2026, 1, 6),
+            {"BOTH": _bar(100, 115, 90, 105), "GAP": _bar(88, 92, 85, 90)}, {},
+            {"BOTH": "Tech", "GAP": "Health"}, "risk_on", capital=100000, can_trade=True,
+        )
+        sells = {o["symbol"]: o for o in o2 if o["side"] == "sell"}
+        self.assertEqual(sells["BOTH"]["exit_kind"], "sl")
+        self.assertEqual(sells["BOTH"]["fill_px"], 95.0)
+        self.assertEqual(sells["GAP"]["exit_kind"], "sl")
+        self.assertEqual(sells["GAP"]["fill_px"], 88.0)
+
+    def test_trailing_stop_no_lookahead_and_ratchets_up(self):
+        cfg = {
+            **ap.PRESETS["momentum_leader"]["config"],
+            "fee_bps": 0, "slip_bps": 0, "trail_activate_pct": 5.0, "trail_atr_mult": 2.0,
+            "tp_hard_pct": 50.0, "tp_atr_mult": 20.0,
+        }
+        state = ap.initial_state(100000)
+        state["pending_orders"] = [
+            {"symbol": "TR", "side": "buy", "signal_day": "2026-01-02", "sector": "Tech", "atr": 2.0, "reason": "t"},
+        ]
+        # Enter at 100 (SL=95, TP=140). Day 1 rallies to high=112 (+12% >= 5% -> activates trail = max(112-4, 100) = 108 at close)
+        m1, o1, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, state, date(2026, 1, 5),
+            {"TR": _bar(100, 112, 99, 110)}, {}, {"TR": "Tech"}, "risk_on", capital=100000, can_trade=True,
+        )
+        self.assertEqual([o["side"] for o in o1], ["buy"])
+        self.assertEqual(float(m1["state"]["positions"]["TR"]["trailing_px"]), 108.0)
+        # Day 2 drops to low=107 -> triggers trailing stop at 108!
+        _, o2, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, m1["state"], date(2026, 1, 6),
+            {"TR": _bar(110, 111, 107, 109)}, {}, {"TR": "Tech"}, "risk_on", capital=100000, can_trade=True,
+        )
+        self.assertEqual(o2[0]["exit_kind"], "trailing")
+        self.assertEqual(o2[0]["fill_px"], 108.0)
+        self.assertGreater(o2[0]["pnl"], 0)
+
+    def test_time_stop_queues_exit(self):
+        cfg = {**ap.PRESETS["momentum_leader"]["config"], "fee_bps": 0, "slip_bps": 0, "time_stop_days": 5, "time_stop_min_ret": 2.0}
+        state = ap.initial_state(100000)
+        state["positions"]["FLAT"] = {
+            "qty": 100, "cost_basis": "10000", "avg_cost": "100", "entry_px": "100",
+            "entry_atr": "2", "entry_day": "2026-01-02", "hold_days": 4, "high": "101",
+            "close": "100.5", "market_value": "10050", "stop_px": "92", "target_px": "125",
+            "trailing_px": None, "sector": "Tech", "entry_reason": "test", "score_detail": {},
+        }
+        m1, _, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, state, date(2026, 1, 9),
+            {"FLAT": _bar(100.5, 101, 100, 100.5)}, {"FLAT": _feat(close=100.5, sma50=95)},
+            {"FLAT": "Tech"}, "risk_on", capital=100000, can_trade=True,
+        )
+        sells = [o for o in m1["state"]["pending_orders"] if o["side"] == "sell"]
+        self.assertEqual(len(sells), 1)
+        self.assertEqual(sells[0]["exit_kind"], "time_stop")
+
+    def test_stock_split_scales_brackets_without_false_stop(self):
+        cfg = {**ap.PRESETS["momentum_leader"]["config"], "fee_bps": 0, "slip_bps": 0}
+        state = ap.initial_state(100000)
+        state["positions"]["SPL"] = {
+            "qty": 100, "cost_basis": "10000", "avg_cost": "100", "entry_px": "100",
+            "entry_atr": "2", "entry_day": "2026-01-02", "hold_days": 1, "high": "102",
+            "close": "100", "market_value": "10000", "stop_px": "95", "target_px": "120",
+            "trailing_px": None, "sector": "Tech", "entry_reason": "test", "score_detail": {},
+        }
+        # 2:1 split + $0.50 dividend on post-split shares
+        m1, o1, _ = ap.step_autopilot_day(
+            "momentum_leader", cfg, state, date(2026, 1, 5),
+            {"SPL": _bar(50, 51, 49, 50, dividend=0.5, split=2.0)}, {},
+            {"SPL": "Tech"}, "risk_on", capital=100000, can_trade=True,
+        )
+        self.assertIn("SPL", m1["state"]["positions"])
+        pos = m1["state"]["positions"]["SPL"]
+        self.assertEqual(pos["qty"], 200)
+        self.assertEqual(float(pos["stop_px"]), 47.5)
+        self.assertEqual(float(pos["target_px"]), 60.0)
+        self.assertEqual(Decimal(m1["cash"]), Decimal("100100.0"))
+        self.assertEqual({o["side"] for o in o1}, {"split", "dividend"})
+
+    def test_kill_switch_halts_and_clears_orders(self):
+        cfg = {
+            **ap.PRESETS["momentum_leader"]["config"],
+            "fee_bps": 0, "slip_bps": 0, "max_weight_pct": 100.0, "risk_per_trade_pct": 25.0,
+            "sl_hard_pct": 50.0, "sl_atr_mult": 20.0, "max_drawdown_pct": 10.0,
+        }
+        state = ap.initial_state(100000)
+        state["positions"]["DROP"] = {
+            "qty": 1000, "cost_basis": "100000", "avg_cost": "100", "entry_px": "100",
+            "entry_atr": "2", "entry_day": "2026-01-02", "hold_days": 1, "high": "100",
+            "close": "100", "market_value": "100000", "stop_px": "50", "target_px": "200",
+            "trailing_px": None, "sector": "Tech", "entry_reason": "test", "score_detail": {},
+        }
+        state["cash"] = "0"
+        m1, _, kill = ap.step_autopilot_day(
+            "momentum_leader", cfg, state, date(2026, 1, 5),
+            {"DROP": _bar(95, 95, 88, 88)}, {}, {"DROP": "Tech"}, "risk_on",
+            capital=100000, can_trade=True,
+        )
+        self.assertIsNotNone(kill)
+        self.assertIn("최대 낙폭", kill)
+        self.assertEqual(m1["state"]["pending_orders"], [])
+
+    def test_simulate_bot_json_safe_and_causal(self):
+        spy = _synth_df(320, 400, 0.0007, seed=1)
+        syms = {f"S{i}": _synth_df(320, 80 + i * 10, 0.0012 + i * 0.0002, seed=10 + i) for i in range(6)}
+        sectors = {f"S{i}": ("Tech" if i % 2 == 0 else "Health") for i in range(6)}
+        feats = {s: ap.compute_features(df, spy["Close"]) for s, df in syms.items()}
+        cfg = ap.PRESETS["momentum_leader"]["config"]
+
+        summary, curve = ap.simulate_bot("momentum_leader", cfg, feats, sectors, spy, days_limit=180)
+        json.dumps({"summary": summary, "curve": curve}, allow_nan=False)
+        self.assertIn("exit_breakdown", summary)
+        self.assertIn("recent_orders", summary)
+        self.assertLessEqual(len(summary["recent_orders"]), 120)
+        fill_days = [o["fill_day"] for o in summary["recent_orders"]]
+        self.assertEqual(fill_days, sorted(fill_days, reverse=True))
+        for o in summary["recent_orders"]:
+            self.assertIn(o["side"], ("buy", "sell"))
+            self.assertEqual(o["status"], "filled")
+            self.assertNotIn("score_detail", o)
+        self.assertGreater(len(curve), 10)
+        self.assertEqual(summary["universe_size"], 6)
+
+        # Causality: truncating future bars keeps earlier feature rows identical
+        short_df = syms["S0"].iloc[:260]
+        pd.testing.assert_frame_equal(
+            ap.compute_features(short_df, spy["Close"].iloc[:260]),
+            feats["S0"].iloc[:260],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
