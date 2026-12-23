@@ -2,11 +2,15 @@ import json
 import os
 import threading
 import time
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .source import ACTIONS, utcnow
 
 MAX_CITATIONS = 3
+TRANSIENT_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+LLM_RETRIES = 2
+VALIDATION_RETRIES = 2
 HORIZON_RETURN = {"short": "technical.ret_1m", "mid": "technical.ret_3m", "long": "technical.ret_12m"}
 TECHNICAL = (
     "technical.above_50", "technical.above_200", "technical.rsi14", "technical.macd_hist",
@@ -80,6 +84,11 @@ def llm_config():
     return provider, model
 
 
+def _retry_sleep(attempt):
+    if os.getenv("PAPER_RETRY_SLEEP") != "0":
+        time.sleep(min(2.0 * (attempt + 1), 6.0))
+
+
 def llm_call(db, provider, model, system, payload, *, schema=SCHEMA):
     base, key_name, _ = PROVIDERS[provider]
     key = os.environ.get(key_name)
@@ -116,32 +125,67 @@ def llm_call(db, provider, model, system, payload, *, schema=SCHEMA):
     # UTF-8 bytes conservatively bound text tokens. Keep the reservation on ambiguous failures.
     reserve = len(body) + maximum + 512
     day = utcnow().date().isoformat()
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        used = db.execute("SELECT coalesce(sum(tokens),0) FROM usage WHERE day=?", (day,)).fetchone()[0]
-        if used + reserve > int(os.getenv("PAPER_DAILY_TOKENS", "50000")):
-            raise ValueError("로컬 일일 토큰 예산 부족")
-        ticket = db.execute("INSERT INTO usage(day,tokens) VALUES (?,?)", (day, reserve)).lastrowid
-    request = Request(
-        f"{base}/chat/completions",
-        data=body,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-    )
-    wait_for_slot(provider)
-    with urlopen(request, timeout=float(os.getenv("PAPER_TIMEOUT_S", TIMEOUT_S[provider]))) as response:
-        result = json.load(response)
-    tokens = (result.get("usage") or {}).get("total_tokens")
-    if isinstance(tokens, int):
+    timeout_s = float(os.getenv("PAPER_TIMEOUT_S", TIMEOUT_S[provider]))
+    for attempt in range(LLM_RETRIES + 1):
         with db:
-            db.execute("UPDATE usage SET tokens=? WHERE rowid=?", (tokens, ticket))
-    choice = result["choices"][0]
-    content = choice["message"].get("content")
-    if choice["finish_reason"] != "stop" or choice["message"].get("refusal") or not isinstance(content, str):
-        raise ValueError("모델 판단 미완료")
-    opinion = json.loads(content)
-    if not isinstance(opinion, dict) or set(opinion) != set(required):
-        raise ValueError("모델 응답 형식 오류")
-    return opinion
+            db.execute("BEGIN IMMEDIATE")
+            used = db.execute("SELECT coalesce(sum(tokens),0) FROM usage WHERE day=?", (day,)).fetchone()[0]
+            if used + reserve > int(os.getenv("PAPER_DAILY_TOKENS", "50000")):
+                raise ValueError("로컬 일일 토큰 예산 부족")
+            ticket = db.execute("INSERT INTO usage(day,tokens) VALUES (?,?)", (day, reserve)).lastrowid
+        request = Request(
+            f"{base}/chat/completions",
+            data=body,
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        )
+        wait_for_slot(provider)
+        try:
+            with urlopen(request, timeout=timeout_s) as response:
+                result = json.load(response)
+        except HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace").strip()[:300]
+            except Exception:
+                pass
+            msg = f"HTTP {exc.code}: {detail}" if detail else str(exc)
+            if exc.code in TRANSIENT_HTTP_CODES and attempt < LLM_RETRIES:
+                _retry_sleep(attempt)
+                continue
+            raise ValueError(msg) from exc
+        except (URLError, TimeoutError):
+            if attempt < LLM_RETRIES:
+                _retry_sleep(attempt)
+                continue
+            raise
+        except json.JSONDecodeError as exc:
+            if attempt < LLM_RETRIES:
+                _retry_sleep(attempt)
+                continue
+            raise ValueError("모델 응답 JSON 파싱 실패") from exc
+        tokens = (result.get("usage") or {}).get("total_tokens")
+        if isinstance(tokens, int):
+            with db:
+                db.execute("UPDATE usage SET tokens=? WHERE rowid=?", (tokens, ticket))
+        choice = result["choices"][0]
+        content = choice["message"].get("content")
+        if choice["message"].get("refusal"):
+            raise ValueError("모델 판단 미완료")
+        if choice["finish_reason"] != "stop" or not isinstance(content, str):
+            if attempt < LLM_RETRIES:
+                _retry_sleep(attempt)
+                continue
+            raise ValueError("모델 판단 미완료")
+        try:
+            opinion = json.loads(content)
+        except json.JSONDecodeError as exc:
+            if attempt < LLM_RETRIES:
+                _retry_sleep(attempt)
+                continue
+            raise ValueError("모델 응답 JSON 파싱 실패") from exc
+        if not isinstance(opinion, dict) or set(opinion) != set(required):
+            raise ValueError("모델 응답 형식 오류")
+        return opinion
 
 
 def select_evidence(snap):
@@ -193,32 +237,48 @@ def deliberate(snap, ask, inputs=None):
             inputs[role] = tuple(facts)
         payload = {k: snap[k] for k in ("symbol", "day", "horizon")}
         payload.update(evidence=facts, **context)
-        result = ask(role, instruction + common, payload)
         schema = REVIEW_SCHEMA if role == "verification" else SCHEMA
-        if not isinstance(result, dict) or set(result) != set(schema["required"]):
-            raise ValueError(f"{role} 응답 형식 오류")
-        refs = result["evidence"]
-        if (
-            not isinstance(refs, list)
-            or not 1 <= len(refs) <= MAX_CITATIONS
-            or not all(isinstance(k, str) and k in facts for k in refs)
-            or len(set(refs)) != len(refs)
-            or refs[0].startswith("history.")
-            or not isinstance(result["reason"], str) or not result["reason"].strip()
-        ):
-            raise ValueError(f"{role} 판단 또는 근거 검증 실패")
-        if role == "verification":
-            if type(result["approved"]) is not bool:
-                raise ValueError("최종 검증 승인 형식 오류")
-        elif (
-            result["action"] not in ACTIONS
-            or not isinstance(result["invalidation"], str) or not result["invalidation"].strip()
-        ):
-            raise ValueError(f"{role} 판단 또는 근거 검증 실패")
-        if role == "committee" and {o["action"] for o in opinions.values()} == {"buy", "sell"}:
-            if any(set(refs).isdisjoint(o["evidence"]) for o in opinions.values()):
-                raise ValueError("매수·매도 의견 충돌 시 양측의 근거를 인용해야 합니다")
-        return result
+        hint = ""
+        for attempt in range(VALIDATION_RETRIES + 1):
+            result = ask(role, instruction + common + hint, payload)
+            error = None
+            if not isinstance(result, dict) or set(result) != set(schema["required"]):
+                error = f"{role} 응답 형식 오류"
+                hint = " 직전 응답의 JSON 키가 스키마와 달랐다. 필수 키만 정확히 반환하라."
+            else:
+                refs = result["evidence"]
+                if (
+                    not isinstance(refs, list)
+                    or not 1 <= len(refs) <= MAX_CITATIONS
+                    or not all(isinstance(k, str) and k in facts for k in refs)
+                    or len(set(refs)) != len(refs)
+                    or refs[0].startswith("history.")
+                    or not isinstance(result["reason"], str) or not result["reason"].strip()
+                ):
+                    error = f"{role} 판단 또는 근거 검증 실패"
+                    hint = (" 직전 응답이 규칙 위반이었다: evidence는 제공된 키 중 중복 없이 1~3개, "
+                            "첫 번째 항목은 history.로 시작하지 않는 현재 지표여야 하며 "
+                            "reason과 invalidation은 비어있지 않아야 한다.")
+                elif role == "verification":
+                    if type(result["approved"]) is not bool:
+                        error = "최종 검증 승인 형식 오류"
+                        hint = " 직전 응답의 approved는 반드시 불리언(true/false)이어야 한다."
+                elif (
+                    result["action"] not in ACTIONS
+                    or not isinstance(result["invalidation"], str) or not result["invalidation"].strip()
+                ):
+                    error = f"{role} 판단 또는 근거 검증 실패"
+                    hint = (" 직전 응답이 규칙 위반이었다: action은 buy/hold/sell 중 하나이고 "
+                            "invalidation은 비어있지 않은 관찰 가능한 조건이어야 한다.")
+                elif role == "committee" and {o["action"] for o in opinions.values()} == {"buy", "sell"}:
+                    if any(set(refs).isdisjoint(o["evidence"]) for o in opinions.values()):
+                        error = "매수·매도 의견 충돌 시 양측의 근거를 인용해야 합니다"
+                        hint = (" 매수·매도 의견이 충돌하므로 technical과 fundamental 양측이 "
+                                "인용한 근거를 각각 최소 1개씩 evidence에 포함하라.")
+            if error is None:
+                return result
+            if attempt == VALIDATION_RETRIES:
+                raise ValueError(error)
 
     for role in ("technical", "fundamental"):
         if snap.get("input_policy") == "full":

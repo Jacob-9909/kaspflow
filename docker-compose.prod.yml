@@ -47,8 +47,8 @@ services:
       AUTOPILOT_AI_DAILY_TOKENS: ${AUTOPILOT_AI_DAILY_TOKENS:-1500000}
       SESSION_SECRET: ${SESSION_SECRET:-}
       MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-2}
-    # 분석 1회 피크 ~300MB (10년 일봉 x 30개 변형 + 몬테카를로 2,000경로). 동시 2회 + 여유.
-    mem_limit: ${BACKEND_MEM_LIMIT:-1g}
+    # 분석 1회 피크 ~300MB (10년 일봉 x 30개 변형 + 몬테카를로 2,000경로). 동시 2회 + 자동매매 520종목 피처 계산 여유.
+    mem_limit: ${BACKEND_MEM_LIMIT:-2g}
 
   dashboard:
     image: ${IMAGE_PREFIX}-dashboard:${IMAGE_TAG:-latest}

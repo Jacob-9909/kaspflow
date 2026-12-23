@@ -372,6 +372,45 @@ class AutopilotTest(unittest.TestCase):
         self.assertEqual(exits[0]["exit_kind"], "ai_risk")
         self.assertEqual(exits[0]["fill_px"], 96.0)
 
+    def test_run_daily_cycle_skips_load_universe_when_all_bots_settled(self):
+        from unittest.mock import MagicMock, patch
+
+        last = date(2026, 12, 22)
+        bot_row = (1, "momentum_leader", "Momentum", "desc", Decimal("100000"), {}, "active", None, None,
+                   None, None, None, None, None)
+
+        class FakeCursor:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchall(self):
+                return self._rows
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+        class FakeConn:
+            def execute(self, sql, params=None):
+                if "FROM stock.autopilot_bot" in sql:
+                    return FakeCursor([bot_row])
+                if "FROM stock.autopilot_mark" in sql:
+                    return FakeCursor([(last, {"phase": "eod"})])
+                raise AssertionError(f"Unexpected SQL: {sql}")
+
+        fake_conn = FakeConn()
+        cm = MagicMock()
+        cm.__enter__.return_value = fake_conn
+        cm.__exit__.return_value = False
+        db = MagicMock()
+        db.pool.connection.return_value = cm
+
+        with patch("scanner.last_session", return_value=last), \
+                patch.object(ap, "bootstrap_bots"), \
+                patch.object(ap, "load_universe") as load_mock:
+            res = ap.run_daily_cycle(db)
+        self.assertTrue(res.get("skipped"))
+        load_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

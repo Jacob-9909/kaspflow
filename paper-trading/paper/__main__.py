@@ -3,8 +3,10 @@ import fcntl
 import json
 import os
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 from zoneinfo import ZoneInfo
@@ -53,9 +55,28 @@ def decision_lock(path):
         yield
 
 
+TRANSIENT_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+
+
+def _get_json(url, timeout=30, retries=2):
+    for attempt in range(retries + 1):
+        try:
+            with urlopen(url, timeout=timeout) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            if exc.code in TRANSIENT_HTTP_CODES and attempt < retries:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
+        except (URLError, TimeoutError):
+            if attempt < retries:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
+
+
 def watchlist(base):
-    with urlopen(f"{base.rstrip('/')}/watchlist", timeout=30) as response:
-        return [item["symbol"] for item in json.load(response)["items"]]
+    return [item["symbol"] for item in _get_json(f"{base.rstrip('/')}/watchlist")["items"]]
 
 
 class MissingAnalysis(ValueError):
@@ -64,8 +85,7 @@ class MissingAnalysis(ValueError):
 
 def latest_run(base, symbol):
     query = urlencode({"symbol": symbol.upper(), "limit": 1})
-    with urlopen(f"{base.rstrip('/')}/runs?{query}", timeout=30) as response:
-        runs = json.load(response)["runs"]
+    runs = _get_json(f"{base.rstrip('/')}/runs?{query}")["runs"]
     if not runs:
         raise MissingAnalysis("분석 기록이 없습니다")
     return fetch(base, runs[0]["id"])

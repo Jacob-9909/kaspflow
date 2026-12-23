@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import math
 import threading
@@ -1641,6 +1642,8 @@ def refresh_backtests(db, *, force: bool = False) -> int:
             updated += 1
         except Exception:
             log.exception("자동매매 백테스트 갱신 실패: %s", bot["key"])
+    frames.clear()
+    gc.collect()
     return updated
 
 
@@ -1661,11 +1664,33 @@ def run_daily_cycle(db) -> dict[str, Any]:
     try:
         bootstrap_bots(db)
         with db.pool.connection() as c:
-            run_id = c.execute("INSERT INTO stock.autopilot_run(session_day) VALUES (%s) RETURNING id", (last,)).fetchone()[0]
             bot_rows = c.execute(f"SELECT {_BOT_COLS} FROM stock.autopilot_bot WHERE status='active' ORDER BY id").fetchall()
-        bots = [_bot_row(r) for r in bot_rows]
-        if not bots:
-            return {"bots_settled": 0, "orders_filled": 0, "session_day": last.isoformat()}
+            bots = [_bot_row(r) for r in bot_rows]
+            if not bots:
+                return {"bots_settled": 0, "orders_filled": 0, "session_day": last.isoformat()}
+            needs_work = False
+            for bot in bots:
+                prev_row = c.execute(
+                    "SELECT day, state FROM stock.autopilot_mark WHERE bot_id=%s ORDER BY day DESC LIMIT 1",
+                    (bot["id"],),
+                ).fetchone()
+                if not prev_row:
+                    needs_work = True
+                    break
+                prev_day, prev_state = prev_row[0], prev_row[1]
+                prev_phase = (prev_state or {}).get("phase", "eod")
+                if prev_day < last or (prev_day == last and prev_phase != "eod"):
+                    needs_work = True
+                    break
+            if not needs_work:
+                return {
+                    "skipped": True,
+                    "reason": "이미 최신 거래일 정산 완료",
+                    "bots_settled": 0,
+                    "orders_filled": 0,
+                    "session_day": last.isoformat(),
+                }
+            run_id = c.execute("INSERT INTO stock.autopilot_run(session_day) VALUES (%s) RETURNING id", (last,)).fetchone()[0]
 
         sectors, frames = load_universe(db, fetch_missing_core=True)
         universe_size = len([s for s in frames if s not in BENCHMARKS])
@@ -1921,6 +1946,7 @@ def run_daily_cycle(db) -> dict[str, Any]:
             last_error=error_msg,
         )
         _lock.release()
+        gc.collect()
 
 
 def _fetch_intraday_agg(symbol: str, today: date, now_utc: datetime) -> dict[str, float] | None:

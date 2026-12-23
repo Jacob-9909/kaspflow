@@ -207,6 +207,67 @@ class DeliberationTests(unittest.TestCase):
                 if expected:
                     self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": True})
 
+    def test_deliberate_retries_validation_slips_and_fails_after_limit(self):
+        attempts = {"technical": 0, "critic": 0}
+        snap = snapshot(example(), AT)
+        old = "history.2026-11-26.committee.action"
+        snap["evidence"][old] = "buy"
+
+        def ask_recover(role, instruction, payload):
+            result = reviewed(role, instruction, payload)
+            if role == "technical":
+                attempts["technical"] += 1
+                if attempts["technical"] == 1:
+                    result["evidence"] = ["technical.rsi14", "technical.rsi14"]
+                else:
+                    self.assertIn("직전 응답이 규칙 위반이었다", instruction)
+            if role == "critic" and old in payload["evidence"]:
+                attempts["critic"] += 1
+                if attempts["critic"] == 1:
+                    result["evidence"] = [old]
+            return result
+
+        opinions = deliberate(snap, ask_recover)
+        self.assertEqual(opinions["technical"]["action"], "buy")
+        self.assertEqual(attempts["technical"], 2)
+
+        fail_calls = 0
+
+        def ask_always_bad(role, instruction, payload):
+            nonlocal fail_calls
+            result = reviewed(role, instruction, payload)
+            if role == "technical":
+                fail_calls += 1
+                result["evidence"] = ["technical.rsi14", "technical.rsi14"]
+            return result
+
+        with self.assertRaisesRegex(ValueError, "근거 검증 실패"):
+            deliberate(snapshot(example(), AT), ask_always_bad)
+        self.assertEqual(fail_calls, 3)
+
+    def test_llm_call_retries_transient_http_and_reports_400_body(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+
+        payload = {"evidence": {"technical.rsi14": 55}}
+        ok = completion(json.dumps(scripted(None, None, payload)))
+        err_500 = HTTPError("https://example.com", 500, "Internal Server Error", {}, BytesIO(b"upstream down"))
+        err_429 = HTTPError("https://example.com", 429, "Too Many Requests", {}, BytesIO(b"rate limited"))
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "test", "PAPER_RETRY_SLEEP": "0"}, clear=True), \
+                patch("paper.agents.wait_for_slot"), \
+                patch("paper.agents.urlopen", side_effect=[err_500, err_429, ok]) as remote:
+            res = llm_call(self.db, "nvidia", "m", "system", payload)
+            self.assertEqual(res["action"], "buy")
+            self.assertEqual(remote.call_count, 3)
+
+        err_400 = HTTPError("https://example.com", 400, "Bad Request", {}, BytesIO(b'{"error":"bad schema"}'))
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "test", "PAPER_RETRY_SLEEP": "0"}, clear=True), \
+                patch("paper.agents.wait_for_slot"), \
+                patch("paper.agents.urlopen", side_effect=err_400) as remote:
+            with self.assertRaisesRegex(ValueError, r'HTTP 400: \{"error":"bad schema"\}'):
+                llm_call(self.db, "nvidia", "m", "system", payload)
+            self.assertEqual(remote.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
