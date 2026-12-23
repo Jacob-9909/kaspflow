@@ -118,15 +118,17 @@ def llm_call(db, provider, model, system, payload, *, schema=SCHEMA):
         request_body["max_completion_tokens"] = maximum
     else:
         request_body["max_tokens"] = maximum
-        if model == "nvidia/nemotron-3-ultra-550b-a55b":
-            # NVIDIA maps high reasoning to thinking enabled without the medium-effort flag.
-            request_body["chat_template_kwargs"] = {"enable_thinking": True}
-    body = json.dumps(request_body, ensure_ascii=False).encode()
-    # UTF-8 bytes conservatively bound text tokens. Keep the reservation on ambiguous failures.
-    reserve = len(body) + maximum + 512
     day = utcnow().date().isoformat()
     timeout_s = float(os.getenv("PAPER_TIMEOUT_S", TIMEOUT_S[provider]))
+    disable_thinking = False
     for attempt in range(LLM_RETRIES + 1):
+        if provider != "openai" and model == "nvidia/nemotron-3-ultra-550b-a55b":
+            # NVIDIA maps high reasoning to thinking enabled without the medium-effort flag.
+            # Retry without thinking if a reasoning call times out or finishes incomplete.
+            request_body["chat_template_kwargs"] = {"enable_thinking": not disable_thinking}
+        body = json.dumps(request_body, ensure_ascii=False).encode()
+        # UTF-8 bytes conservatively bound text tokens. Keep the reservation on ambiguous failures.
+        reserve = len(body) + maximum + 512
         with db:
             db.execute("BEGIN IMMEDIATE")
             used = db.execute("SELECT coalesce(sum(tokens),0) FROM usage WHERE day=?", (day,)).fetchone()[0]
@@ -153,7 +155,9 @@ def llm_call(db, provider, model, system, payload, *, schema=SCHEMA):
                 _retry_sleep(attempt)
                 continue
             raise ValueError(msg) from exc
-        except (URLError, TimeoutError):
+        except (URLError, TimeoutError) as exc:
+            if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+                disable_thinking = True
             if attempt < LLM_RETRIES:
                 _retry_sleep(attempt)
                 continue
@@ -172,6 +176,7 @@ def llm_call(db, provider, model, system, payload, *, schema=SCHEMA):
         if choice["message"].get("refusal"):
             raise ValueError("모델 판단 미완료")
         if choice["finish_reason"] != "stop" or not isinstance(content, str):
+            disable_thinking = True
             if attempt < LLM_RETRIES:
                 _retry_sleep(attempt)
                 continue

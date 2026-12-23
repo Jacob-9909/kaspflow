@@ -268,6 +268,20 @@ class DeliberationTests(unittest.TestCase):
                 llm_call(self.db, "nvidia", "m", "system", payload)
             self.assertEqual(remote.call_count, 1)
 
+    def test_ultra_disables_thinking_after_timeout_retry(self):
+        payload = {"evidence": {"technical.rsi14": 55}}
+        ok = completion(json.dumps(scripted(None, None, payload)))
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "test", "PAPER_RETRY_SLEEP": "0"}, clear=True), \
+                patch("paper.agents.wait_for_slot"), \
+                patch("paper.agents.urlopen", side_effect=[TimeoutError("read timed out"), ok]) as remote:
+            res = llm_call(self.db, "nvidia", "nvidia/nemotron-3-ultra-550b-a55b", "system", payload)
+            self.assertEqual(res["action"], "buy")
+            self.assertEqual(remote.call_count, 2)
+            first_body = json.loads(remote.call_args_list[0].args[0].data)
+            second_body = json.loads(remote.call_args_list[1].args[0].data)
+            self.assertEqual(first_body["chat_template_kwargs"], {"enable_thinking": True})
+            self.assertEqual(second_body["chat_template_kwargs"], {"enable_thinking": False})
+
 
 if __name__ == "__main__":
     unittest.main()
