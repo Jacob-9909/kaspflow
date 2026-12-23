@@ -104,7 +104,57 @@ type BotDetail = {
   backtest_curve: [number, number, number][];
 };
 
-type SubTab = "queue" | "ai";
+type AIScoreBucket = {
+  n: number; scored_5d: number; avg_5d: number | null; hit_5d: number | null;
+  scored_20d: number; avg_20d: number | null; hit_20d: number | null;
+};
+type EvaluatedAIDecision = {
+  day: string; symbol: string; kind: string; decision: string; bucket: string;
+  conviction: number | null; ret_5d: number | null; ret_20d: number | null; reason: string;
+};
+type AIScorecard = {
+  as_of: string; bot_key: string; total_decisions: number;
+  scored_5d_total: number; scored_20d_total: number;
+  by_decision: Record<string, AIScoreBucket>;
+  veto_saved_rate_5d: number | null; approve_vs_veto_spread_5d: number | null;
+  closed_trades: number; live_win_rate: number | null; live_avg_ret: number | null;
+  by_exit_kind: ExitStats;
+  recent_evaluated: EvaluatedAIDecision[];
+  ready_for_playbook: boolean;
+};
+type PlaybookLesson = {
+  category: string; rule: string; evidence: string; confidence: "low" | "medium" | "high";
+};
+type Playbook = {
+  version: number; bot_key: string; as_of: string; sample_closed: number; sample_decisions: number;
+  summary: string; lessons: PlaybookLesson[]; model: string; tokens: number; created_at: string;
+};
+type ProposalMetrics = {
+  ret: number | null; cagr: number | null; sharpe: number | null; drawdown: number | null;
+  oos_ret: number | null; oos_excess: number | null; win_rate: number | null; closed_trades: number;
+};
+type ParamProposal = {
+  id: number; bot_id: number; bot_key: string; as_of: string;
+  status: "pending" | "applied" | "rejected" | "rolled_back" | "superseded";
+  base_config: Record<string, unknown>; proposed_config: Record<string, unknown>;
+  diff: Record<string, { before: unknown; after: unknown }>;
+  base_metrics: ProposalMetrics; proposed_metrics: ProposalMetrics;
+  rationale: string; live_days: number; created_at: string; decided_at: string | null;
+};
+type LearningGates = {
+  playbook_min_closed: number; playbook_min_scored: number; playbook_every_days: number;
+  proposal_min_live_days: number; proposal_every_days: number; proposal_min_trades: number;
+  proposal_min_sharpe_gain: number; proposal_min_oos_gain: number; proposal_max_mdd_worse: number;
+};
+type LearningOverview = {
+  ai_scorecard: AIScorecard;
+  active_playbook: Playbook | null;
+  playbook_history: Playbook[];
+  proposals: ParamProposal[];
+  gates: LearningGates;
+};
+
+type SubTab = "queue" | "ai" | "learn";
 type TradeView = "live" | "backtest";
 type SymbolSort = "recent" | "pnl_desc" | "pnl_asc" | "trades" | "win_rate";
 type TradeSort = "recent" | "pnl_desc" | "pnl_asc" | "ret_desc" | "ret_asc" | "hold_desc";
@@ -183,6 +233,19 @@ const AI_DEC_LABEL: Record<string, string> = {
 const BIAS_LABEL: Record<AIBriefing["regime_bias"], string> = {
   bullish: "우호적", neutral: "중립", defensive: "방어적",
 };
+const LESSON_CAT_LABEL: Record<string, string> = {
+  entry_filter: "진입 필터", risk_exit: "손절·청산", regime: "시장 국면", sector: "업종·집중", sizing: "비중 조절",
+};
+const CONF_LABEL: Record<string, string> = { low: "낮음", medium: "보통", high: "높음" };
+const PROPOSAL_STATUS_LABEL: Record<ParamProposal["status"], string> = {
+  pending: "검토 대기", applied: "적용됨", rejected: "기각됨", rolled_back: "되돌림", superseded: "대체됨",
+};
+const PARAM_LABEL: Record<string, string> = {
+  sl_atr_mult: "손절 ATR 배수", sl_hard_pct: "최대 손절(%)",
+  tp_atr_mult: "익절 ATR 배수", tp_hard_pct: "최대 익절(%)",
+  trail_activate_pct: "트레일링 시작(%)", trail_atr_mult: "트레일링 ATR 배수",
+  time_stop_days: "타임스톱(일)",
+};
 const SIDE_LABEL: Record<TradeOrder["side"], string> = {
   buy: "매수", sell: "매도", dividend: "배당", split: "분할",
 };
@@ -228,6 +291,8 @@ function BracketGauge({ pos }: { pos: OpenPosition }) {
 
 export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   const [data, setData] = useState<Overview>();
+  const [learning, setLearning] = useState<LearningOverview>();
+  const [learnNotice, setLearnNotice] = useState("");
   const [selectedId, setSelectedId] = useState<number>();
   const [detail, setDetail] = useState<BotDetail>();
   const [chartMode, setChartMode] = useState<"backtest" | "live">("backtest");
@@ -257,8 +322,12 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
         setSelectedId(prev => prev && res.bots.some(b => b.id === prev) ? prev : res.bots[0]?.id);
       })
       .catch(err => { if (active) setError((err as Error).message); });
+    const loadLearning = () => getJSON<LearningOverview>("/desk/autopilot/learning")
+      .then(res => { if (active) setLearning(res); })
+      .catch(() => { /* 학습 패널 보조 호출 실패는 본 화면을 막지 않는다 */ });
     void load();
-    const timer = window.setInterval(load, 60000);
+    void loadLearning();
+    const timer = window.setInterval(() => { void load(); void loadLearning(); }, 60000);
     return () => { active = false; window.clearInterval(timer); };
   }, [revision]);
 
@@ -480,6 +549,8 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   );
 
   const aiDecisions = detail?.ai_decisions ?? [];
+  const pendingProposals = learning?.proposals.filter(p => p.status === "pending").length ?? 0;
+  const activePbVer = learning?.active_playbook?.version;
   const approveCount = aiDecisions.filter(d => d.kind === "entry_review" && d.decision === "approve").length;
   const vetoCount = aiDecisions.filter(d => d.kind === "entry_review" && d.decision === "veto").length;
   const watchCount = aiDecisions.filter(d => d.kind === "position_watch").length;
@@ -1010,6 +1081,12 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
         <button role="tab" aria-selected={subTab === "ai"} onClick={() => setSubTab("ai")}>
           AI 심의 · 거부 · 감시 <span className="num">{aiDecisions.length}</span>
         </button>
+        <button role="tab" aria-selected={subTab === "learn"} onClick={() => setSubTab("learn")}>
+          학습 · 전략 개선{" "}
+          <span className="num">
+            {pendingProposals > 0 ? `제안 ${pendingProposals}` : activePbVer ? `v${activePbVer}` : "준비"}
+          </span>
+        </button>
       </div>
 
       {subTab === "queue" && <div className="ap-subpanel">
@@ -1062,6 +1139,198 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
             </tr>;
           })}</tbody>
         </table></div> : <p className="hint ap-pad">이 봇의 AI 심의 기록이 아직 없습니다. `AI 하이브리드 모멘텀` 봇은 장 마감 후 자동 심의를 실행합니다.</p>}
+      </div>}
+
+      {subTab === "learn" && <div className="ap-subpanel ap-learn">
+        {learnNotice && <div className="ap-learn-notice" role="status">{learnNotice}</div>}
+
+        <section className="ap-learn-sec">
+          <div className="ap-rule-head">
+            <div>
+              <h4>AI 판단 사후 적중률 &amp; 복기 지표</h4>
+              <span className="hint num">
+                {learning ? `청산 ${learning.ai_scorecard.closed_trades}/${learning.gates.playbook_min_closed}건 · 5일 채점 ${learning.ai_scorecard.scored_5d_total}/${learning.gates.playbook_min_scored}건 · 20일 채점 ${learning.ai_scorecard.scored_20d_total}건` : "지표 불러오는 중…"}
+              </span>
+            </div>
+          </div>
+          {learning && <>
+            <div className="ap-learn-kpis num">
+              <div>
+                <small>승인(Approve) 5일 평균</small>
+                <strong className={dirClass(learning.ai_scorecard.by_decision.approve?.avg_5d ?? 0, 0)}>
+                  {fmtPct(learning.ai_scorecard.by_decision.approve?.avg_5d)}
+                </strong>
+                <span>채점 {learning.ai_scorecard.by_decision.approve?.scored_5d ?? 0}/{learning.ai_scorecard.by_decision.approve?.n ?? 0}건</span>
+              </div>
+              <div>
+                <small>거부(Veto) 5일 평균</small>
+                <strong className={dirClass(learning.ai_scorecard.by_decision.veto?.avg_5d ?? 0, 0)}>
+                  {fmtPct(learning.ai_scorecard.by_decision.veto?.avg_5d)}
+                </strong>
+                <span>채점 {learning.ai_scorecard.by_decision.veto?.scored_5d ?? 0}/{learning.ai_scorecard.by_decision.veto?.n ?? 0}건</span>
+              </div>
+              <div>
+                <small>승인 − 거부 스프레드</small>
+                <strong className={dirClass(learning.ai_scorecard.approve_vs_veto_spread_5d ?? 0, 0)}>
+                  {fmtPct(learning.ai_scorecard.approve_vs_veto_spread_5d)}
+                </strong>
+                <span>5거래일 기준</span>
+              </div>
+              <div>
+                <small>거부 방어율 (5일 하락)</small>
+                <strong>{fmtPct(learning.ai_scorecard.veto_saved_rate_5d, 1)}</strong>
+                <span>veto·cancel 적중</span>
+              </div>
+              <div>
+                <small>실전 청산 승률</small>
+                <strong>{fmtPct(learning.ai_scorecard.live_win_rate, 1)}</strong>
+                <span>청산 {learning.ai_scorecard.closed_trades}건 · 평균 {fmtPct(learning.ai_scorecard.live_avg_ret, 1)}</span>
+              </div>
+            </div>
+            {learning.ai_scorecard.recent_evaluated.length > 0 && <details className="ap-all-trades">
+              <summary>최근 AI 판정 사후 채점표 ({learning.ai_scorecard.recent_evaluated.length}건)</summary>
+              <div className="table-wrap"><table className="table compact">
+                <thead><tr><th>거래일</th><th>종목</th><th>구분</th><th>판정</th><th>5일 수익률</th><th>20일 수익률</th><th>근거</th></tr></thead>
+                <tbody>{learning.ai_scorecard.recent_evaluated.map((ev, i) => <tr key={`${ev.day}-${ev.symbol}-${ev.kind}-${i}`}>
+                  <td className="num">{ev.day}</td>
+                  <th scope="row"><button type="button" className="btn ghost" onClick={() => onPick(ev.symbol)}>{ev.symbol}</button></th>
+                  <td>{formatAiKind(ev.kind)}</td>
+                  <td><span className={`ap-ai-dec ${ev.decision}`}>{AI_DEC_LABEL[ev.decision] ?? ev.decision}</span></td>
+                  <td className={`num ${dirClass(ev.ret_5d ?? 0, 0)}`}>{fmtPct(ev.ret_5d)}</td>
+                  <td className={`num ${dirClass(ev.ret_20d ?? 0, 0)}`}>{fmtPct(ev.ret_20d)}</td>
+                  <td className="ap-wrap-cell">{ev.reason || "—"}</td>
+                </tr>)}</tbody>
+              </table></div>
+            </details>}
+          </>}
+        </section>
+
+        <section className="ap-learn-sec">
+          <div className="ap-rule-head">
+            <div>
+              <h4>AI 운용 교훈 (Playbook) {learning?.active_playbook && <span className="ap-tag-ai num">v{learning.active_playbook.version}</span>}</h4>
+              <span className="hint">
+                {learning?.active_playbook
+                  ? `${learning.active_playbook.as_of} 갱신 · 청산 ${learning.active_playbook.sample_closed}건 / 채점 ${learning.active_playbook.sample_decisions}건 반영 · 이후 심의에 자동 주입`
+                  : "표본 조건(청산 3건 또는 5일 채점 5건) 충족 시 주 1회 자동 생성되며, 버튼으로 수동 복기도 가능합니다."}
+              </span>
+            </div>
+            <button type="button" className="btn" disabled={busy} onClick={() => void runAction(async () => {
+              setLearnNotice("");
+              const res = await getJSON<{ result: { updated: boolean; reason?: string }; learning: LearningOverview }>(
+                "/desk/autopilot/learning/review", { method: "POST", signal: AbortSignal.timeout(90_000) },
+              );
+              setLearning(res.learning);
+              setLearnNotice(res.result.updated ? "새 AI 운용 교훈 버전을 생성해 이후 심의에 반영합니다." : (res.result.reason ?? "갱신 건너뜀"));
+            })}>지금 복기·교훈 갱신</button>
+          </div>
+          {learning?.active_playbook ? <>
+            <p className="ap-pb-summary">{learning.active_playbook.summary}</p>
+            <div className="ap-lesson-grid">
+              {learning.active_playbook.lessons.map((l, idx) => <article key={idx} className="ap-lesson-card">
+                <div className="ap-lesson-top">
+                  <span className="ap-cat-pill">{LESSON_CAT_LABEL[l.category] ?? l.category}</span>
+                  <span className={`ap-conf ${l.confidence}`}>신뢰도 {CONF_LABEL[l.confidence] ?? l.confidence}</span>
+                </div>
+                <p className="ap-lesson-rule">{l.rule}</p>
+                <small className="ap-lesson-ev">{l.evidence}</small>
+              </article>)}
+            </div>
+            {learning.playbook_history.length > 1 && <details className="ap-all-trades">
+              <summary>교훈 버전 이력 ({learning.playbook_history.length}건)</summary>
+              <div className="table-wrap"><table className="table compact">
+                <thead><tr><th>버전</th><th>기준일</th><th>표본(청산/채점)</th><th>규칙 수</th><th>요약</th></tr></thead>
+                <tbody>{learning.playbook_history.map(h => <tr key={h.version}>
+                  <td className="num">v{h.version}</td>
+                  <td className="num">{h.as_of}</td>
+                  <td className="num">{h.sample_closed} / {h.sample_decisions}</td>
+                  <td className="num">{h.lessons.length}</td>
+                  <td className="ap-wrap-cell">{h.summary}</td>
+                </tr>)}</tbody>
+              </table></div>
+            </details>}
+          </> : <p className="hint ap-pad">아직 저장된 운용 교훈이 없습니다.</p>}
+        </section>
+
+        <section className="ap-learn-sec">
+          <div className="ap-rule-head">
+            <div>
+              <h4>계량 봇 파라미터 개선 제안 (OOS 검증)</h4>
+              <span className="hint num">
+                {learning
+                  ? `자동 탐색: 실전 ${learning.gates.proposal_min_live_days}거래일+ · 게이트: 청산 ${learning.gates.proposal_min_trades}건+ · 샤프 +${learning.gates.proposal_min_sharpe_gain} · OOS +${(learning.gates.proposal_min_oos_gain * 100).toFixed(1)}%p · MDD 악화 ≤ ${(learning.gates.proposal_max_mdd_worse * 100).toFixed(1)}%p`
+                  : ""}
+              </span>
+            </div>
+            <button type="button" className="btn" disabled={busy} onClick={() => void runAction(async () => {
+              setLearnNotice("");
+              const res = await getJSON<{ result: { evaluated: number; created: number; reason?: string }; learning: LearningOverview }>(
+                "/desk/autopilot/learning/propose", { method: "POST", signal: AbortSignal.timeout(180_000) },
+              );
+              setLearning(res.learning);
+              setLearnNotice(
+                res.result.created > 0
+                  ? `검증 게이트 통과 개선안 ${res.result.created}건을 제안 목록에 추가했습니다.`
+                  : (res.result.reason ?? `계량 봇 ${res.result.evaluated}개를 탐색했으나 게이트를 통과한 개선안이 없습니다.`),
+              );
+            })}>개선 후보 탐색</button>
+          </div>
+          {learning && learning.proposals.length > 0 ? <div className="ap-prop-list">
+            {learning.proposals.map(p => {
+              const botName = data.bots.find(b => b.id === p.bot_id)?.name ?? p.bot_key;
+              return <article key={p.id} className={`ap-prop-card ${p.status}`}>
+                <div className="ap-prop-top">
+                  <div>
+                    <b>{botName}</b>
+                    <span className={`ap-prop-status ${p.status}`}>{PROPOSAL_STATUS_LABEL[p.status]}</span>
+                    <span className="hint num"> {p.as_of} · 실전 {p.live_days}거래일</span>
+                  </div>
+                  <div className="ap-prop-actions">
+                    {p.status === "pending" && <>
+                      <button type="button" className="btn" disabled={busy} onClick={() => void runAction(async () => {
+                        const res = await getJSON<{ learning: LearningOverview; overview: Overview }>(
+                          `/desk/autopilot/proposals/${p.id}/apply`, { method: "POST" },
+                        );
+                        setLearning(res.learning);
+                        setData(res.overview);
+                        setLearnNotice(`${botName}에 제안 #${p.id} 설정을 적용했습니다.`);
+                      })}>적용</button>
+                      <button type="button" className="btn ghost" disabled={busy} onClick={() => void runAction(async () => {
+                        const res = await getJSON<{ learning: LearningOverview }>(
+                          `/desk/autopilot/proposals/${p.id}/reject`, { method: "POST" },
+                        );
+                        setLearning(res.learning);
+                        setLearnNotice(`제안 #${p.id}을 기각했습니다.`);
+                      })}>기각</button>
+                    </>}
+                    {p.status === "applied" && <button type="button" className="btn ghost" disabled={busy} onClick={() => void runAction(async () => {
+                      const res = await getJSON<{ learning: LearningOverview; overview: Overview }>(
+                        `/desk/autopilot/proposals/${p.id}/rollback`, { method: "POST" },
+                      );
+                      setLearning(res.learning);
+                      setData(res.overview);
+                      setLearnNotice(`${botName} 설정을 제안 #${p.id} 적용 전으로 되돌렸습니다.`);
+                    })}>원래 설정으로 되돌리기</button>}
+                  </div>
+                </div>
+                <p className="ap-prop-rationale">{p.rationale}</p>
+                <div className="ap-prop-body num">
+                  <div className="ap-diff-list">
+                    {Object.entries(p.diff).map(([k, v]) => <span key={k} className="ap-diff-chip">
+                      {PARAM_LABEL[k] ?? k}: {String(v.before)} → <b>{String(v.after)}</b>
+                    </span>)}
+                  </div>
+                  <div className="ap-prop-metrics">
+                    <span>샤프 {p.base_metrics.sharpe?.toFixed(2) ?? "—"} → <b>{p.proposed_metrics.sharpe?.toFixed(2) ?? "—"}</b></span>
+                    <span>OOS {fmtPct(p.base_metrics.oos_ret, 1)} → <b>{fmtPct(p.proposed_metrics.oos_ret, 1)}</b></span>
+                    <span>MDD {fmtPct(p.base_metrics.drawdown, 1)} → <b>{fmtPct(p.proposed_metrics.drawdown, 1)}</b></span>
+                    <span>승률 {fmtPct(p.base_metrics.win_rate, 1)} → <b>{fmtPct(p.proposed_metrics.win_rate, 1)}</b></span>
+                  </div>
+                </div>
+              </article>;
+            })}
+          </div> : <p className="hint ap-pad">아직 생성된 파라미터 개선 제안이 없습니다. 게이트를 통과한 개선안이 생기면 여기에 표시됩니다.</p>}
+        </section>
       </div>}
     </div>}
   </section>;

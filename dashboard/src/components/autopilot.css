@@ -321,8 +321,42 @@
 .ap-ai-dec.caution, .ap-ai-dec.tighten_stop { color: var(--hold); background: var(--hold-bg); }
 .ap-ai-dec.veto, .ap-ai-dec.exit, .ap-ai-dec.cancel { color: var(--down); background: var(--down-bg); }
 
+/* 학습 · 전략 개선 탭 */
+.ap-learn { display: grid; gap: var(--s5); padding: var(--s4); }
+.ap-learn-notice { padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--r-xs); background: var(--surface-2); font-size: var(--fs-caption); color: var(--text); }
+.ap-learn-sec { display: grid; gap: var(--s3); }
+.ap-learn-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s3); }
+.ap-learn-kpis > div { display: grid; gap: 2px; padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-xs); background: var(--surface-2); }
+.ap-learn-kpis small { color: var(--text-muted); font-size: var(--fs-caption); }
+.ap-learn-kpis strong { font-size: 1.125rem; }
+.ap-learn-kpis span { color: var(--text-muted); font-size: var(--fs-caption); }
+.ap-pb-summary { margin: 0; color: var(--text); line-height: 1.55; }
+.ap-lesson-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--s3); }
+.ap-lesson-card { display: grid; gap: var(--s2); padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-xs); background: var(--surface-2); }
+.ap-lesson-top { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); }
+.ap-cat-pill { font-size: var(--fs-caption); font-weight: 700; color: var(--accent); padding: 1px 6px; border-radius: var(--r-xs); background: color-mix(in oklab, var(--accent) var(--tint), var(--surface)); }
+.ap-conf { font-size: var(--fs-caption); color: var(--text-muted); }
+.ap-conf.high { color: var(--g-a); }
+.ap-conf.medium { color: var(--hold); }
+.ap-lesson-rule { margin: 0; line-height: 1.5; }
+.ap-lesson-ev { color: var(--text-muted); font-size: var(--fs-caption); }
+.ap-prop-list { display: grid; gap: var(--s3); }
+.ap-prop-card { display: grid; gap: var(--s2); padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-xs); background: var(--surface-2); }
+.ap-prop-card.pending { border-color: color-mix(in oklab, var(--accent) 55%, var(--border)); }
+.ap-prop-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--s2); }
+.ap-prop-actions { display: flex; gap: var(--s2); }
+.ap-prop-status { margin-left: var(--s2); padding: 1px 6px; border-radius: var(--r-xs); font-size: var(--fs-caption); font-weight: 700; background: var(--surface-3); color: var(--text-muted); }
+.ap-prop-status.pending { color: var(--accent); background: color-mix(in oklab, var(--accent) var(--tint), var(--surface)); }
+.ap-prop-status.applied { color: var(--g-a); background: color-mix(in oklab, var(--g-a) var(--tint), var(--surface)); }
+.ap-prop-status.rejected, .ap-prop-status.rolled_back { color: var(--hold); background: var(--hold-bg); }
+.ap-prop-rationale { margin: 0; color: var(--text); font-size: var(--fs-caption); line-height: 1.5; }
+.ap-prop-body { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2) var(--s4); font-size: var(--fs-caption); }
+.ap-diff-list, .ap-prop-metrics { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.ap-diff-chip { padding: 2px 7px; border-radius: var(--r-xs); border: 1px solid var(--border); background: var(--surface); }
+
 /* 반응형 */
 @media (max-width: 1080px) {
+  .ap-learn-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ap-hero, .ap-viz-pair, .ap-studio-grid { grid-template-columns: minmax(0, 1fr); }
   .ap-studio-trades { border-left: 0; padding-left: 0; border-top: 1px solid var(--border); padding-top: var(--s3); }
   .ap-trade-detail { grid-template-columns: minmax(0, 1fr); }

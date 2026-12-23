@@ -38,6 +38,7 @@ from pydantic import BaseModel
 
 import autopilot
 import autopilot_ai
+import autopilot_learn
 import desk_ledger
 import paper_engine
 import research
@@ -544,7 +545,7 @@ def _guard(request: Request) -> None:
 
 def _init_desk(db):
     with db.pool.connection() as conn, conn.transaction():
-        for module in (research, desk_ledger, paper_engine, autopilot, autopilot_ai, scanner, intraday, legacy_paper, index_history):
+        for module in (research, desk_ledger, paper_engine, autopilot, autopilot_ai, autopilot_learn, scanner, intraday, legacy_paper, index_history):
             if module.SCHEMA:
                 conn.execute(module.SCHEMA)
 

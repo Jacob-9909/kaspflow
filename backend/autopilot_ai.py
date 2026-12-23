@@ -412,9 +412,25 @@ INTRADAY_WATCH_SYSTEM = (
 )
 
 
+def _attach_playbook(payload: dict[str, Any], playbook: list[dict[str, Any]] | None) -> None:
+    if playbook:
+        payload["learned_playbook"] = [
+            {"category": l.get("category"), "rule": l.get("rule"), "confidence": l.get("confidence")}
+            for l in playbook[:8]
+            if isinstance(l, dict) and l.get("rule")
+        ]
+
+
+PLAYBOOK_HINT = (
+    " learned_playbook이 있으면 과거 매매·심의 복기 교훈으로 참고하되, "
+    "현재 시점의 명확한 중대 악재나 수치 사실을 덮어쓰지 마라."
+)
+
+
 def review_candidate(
     db, client: OpenAIAutoClient, session_day: date, bot_key: str,
     candidate: dict[str, Any], context: dict[str, Any],
+    *, playbook: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     symbol = candidate["symbol"]
     cached = _load_cached_decision(db, session_day, bot_key, symbol, "entry_review")
@@ -425,7 +441,9 @@ def review_candidate(
         "candidate": candidate,
         "context": context,
     }
-    parsed, tokens = client.generate(db, "entry_review", ENTRY_SYSTEM, payload, EntryReview)
+    _attach_playbook(payload, playbook)
+    sys_prompt = ENTRY_SYSTEM + (PLAYBOOK_HINT if playbook else "")
+    parsed, tokens = client.generate(db, "entry_review", sys_prompt, payload, EntryReview)
     out = parsed.model_dump()
     out["conviction"] = round(max(0.0, min(1.0, float(out["conviction"]))), 3)
     out["risk_flags"] = [str(x).strip()[:40] for x in out["risk_flags"][:4] if str(x).strip()]
@@ -440,6 +458,7 @@ def committee_select(
     db, client: OpenAIAutoClient, session_day: date, bot_key: str,
     reviewed_candidates: list[dict[str, Any]], positions: dict[str, Any],
     regime: str, max_new_slots: int,
+    *, playbook: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     cached = _load_cached_decision(db, session_day, bot_key, PORTFOLIO_SYMBOL, "committee")
     if cached is not None:
@@ -456,7 +475,9 @@ def committee_select(
         ],
         "candidates": reviewed_candidates,
     }
-    parsed, tokens = client.generate(db, "committee", COMMITTEE_SYSTEM, payload, CommitteeDecision)
+    _attach_playbook(payload, playbook)
+    sys_prompt = COMMITTEE_SYSTEM + (PLAYBOOK_HINT if playbook else "")
+    parsed, tokens = client.generate(db, "committee", sys_prompt, payload, CommitteeDecision)
     out = parsed.model_dump()
     # 환각 티커 엄격 제거 및 중복 제거
     seen: set[str] = set()
@@ -479,6 +500,7 @@ def watch_position(
     db, client: OpenAIAutoClient, session_day: date, bot_key: str,
     symbol: str, position: dict[str, Any], current_feat: dict[str, Any] | None,
     context: dict[str, Any],
+    *, playbook: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     cached = _load_cached_decision(db, session_day, bot_key, symbol, "position_watch")
     if cached is not None:
@@ -500,7 +522,9 @@ def watch_position(
         },
         "context": {**context, "quant": current_feat or {}},
     }
-    parsed, tokens = client.generate(db, "position_watch", WATCH_SYSTEM, payload, PositionWatch)
+    _attach_playbook(payload, playbook)
+    sys_prompt = WATCH_SYSTEM + (PLAYBOOK_HINT if playbook else "")
+    parsed, tokens = client.generate(db, "position_watch", sys_prompt, payload, PositionWatch)
     out = parsed.model_dump()
     out["risk_flags"] = [str(x).strip()[:40] for x in out["risk_flags"][:4] if str(x).strip()]
     _save_decision(
@@ -514,6 +538,7 @@ def review_open_gate(
     db, client: OpenAIAutoClient, session_day: date, slot: str, bot_key: str,
     pending_order: dict[str, Any], open_px: float, prev_close: float | None,
     context: dict[str, Any],
+    *, playbook: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     symbol = pending_order["symbol"]
     kind = f"intraday_open:{slot}"
@@ -536,7 +561,9 @@ def review_open_gate(
         },
         "context": context,
     }
-    parsed, tokens = client.generate(db, "intraday_open", OPEN_GATE_SYSTEM, payload, OpenGateReview, max_completion_tokens=1200)
+    _attach_playbook(payload, playbook)
+    sys_prompt = OPEN_GATE_SYSTEM + (PLAYBOOK_HINT if playbook else "")
+    parsed, tokens = client.generate(db, "intraday_open", sys_prompt, payload, OpenGateReview, max_completion_tokens=1200)
     out = parsed.model_dump()
     out["risk_flags"] = [str(x).strip()[:40] for x in out["risk_flags"][:4] if str(x).strip()]
     out["gap_pct"] = gap_pct
@@ -551,6 +578,7 @@ def watch_position_intraday(
     db, client: OpenAIAutoClient, session_day: date, slot: str, bot_key: str,
     symbol: str, position: dict[str, Any], intraday_bar: dict[str, float],
     context: dict[str, Any], *, trigger: str = "scheduled",
+    playbook: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     kind = f"intraday_alert:{slot}" if trigger == "drop_alert" else f"intraday_watch:{slot}"
     cached = _load_cached_decision(db, session_day, bot_key, symbol, kind)
@@ -586,7 +614,9 @@ def watch_position_intraday(
         },
         "context": context,
     }
-    parsed, tokens = client.generate(db, "intraday_watch", INTRADAY_WATCH_SYSTEM, payload, PositionWatch, max_completion_tokens=1200)
+    _attach_playbook(payload, playbook)
+    sys_prompt = INTRADAY_WATCH_SYSTEM + (PLAYBOOK_HINT if playbook else "")
+    parsed, tokens = client.generate(db, "intraday_watch", sys_prompt, payload, PositionWatch, max_completion_tokens=1200)
     out = parsed.model_dump()
     out["risk_flags"] = [str(x).strip()[:40] for x in out["risk_flags"][:4] if str(x).strip()]
     out["trigger"] = trigger

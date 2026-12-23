@@ -1734,6 +1734,7 @@ def run_daily_cycle(db) -> dict[str, Any]:
         fundamentals_map = _latest_fundamentals(db, sorted(raw_top_union))
 
         import autopilot_ai
+        import autopilot_learn
         ai_client = autopilot_ai.OpenAIAutoClient.from_env()
         ai_decisions_today: list[dict[str, Any]] = []
         today_filled_orders: list[dict[str, Any]] = []
@@ -1741,6 +1742,8 @@ def run_daily_cycle(db) -> dict[str, Any]:
         def _build_ai_overlay(bot_key: str, d: date, day_feats: dict, day_regime: str, cur_state: dict | None) -> tuple[dict[str, Any] | None, str | None]:
             if not ai_client.enabled:
                 return None, "OPENAI_API_KEY 미설정 · 신규 AI 진입 대기"
+            pb = autopilot_learn.get_latest_playbook(db, bot_key)
+            lessons = pb["lessons"] if pb else None
             positions = (cur_state or {}).get("positions", {})
             cands = score_candidates(bot_key, day_feats, sectors, day_regime, fundamentals_map=fundamentals_map)[:12]
             entry_reviews: dict[str, dict[str, Any]] = {}
@@ -1750,7 +1753,7 @@ def run_daily_cycle(db) -> dict[str, Any]:
             try:
                 for sym, pos in sorted(positions.items()):
                     ctx = autopilot_ai.build_symbol_context(db, sym, day_feats.get(sym), fundamentals_map.get(sym))
-                    watch = autopilot_ai.watch_position(db, ai_client, d, bot_key, sym, pos, day_feats.get(sym), ctx)
+                    watch = autopilot_ai.watch_position(db, ai_client, d, bot_key, sym, pos, day_feats.get(sym), ctx, playbook=lessons)
                     position_watches[sym] = watch
                     ai_decisions_today.append({"symbol": sym, "kind": "position_watch", **watch})
 
@@ -1759,7 +1762,7 @@ def run_daily_cycle(db) -> dict[str, Any]:
                     if sym in positions:
                         continue
                     ctx = autopilot_ai.build_symbol_context(db, sym, day_feats.get(sym), fundamentals_map.get(sym))
-                    rev = autopilot_ai.review_candidate(db, ai_client, d, bot_key, cand, ctx)
+                    rev = autopilot_ai.review_candidate(db, ai_client, d, bot_key, cand, ctx, playbook=lessons)
                     entry_reviews[sym] = rev
                     ai_decisions_today.append({"symbol": sym, "kind": "entry_review", **rev})
 
@@ -1772,7 +1775,7 @@ def run_daily_cycle(db) -> dict[str, Any]:
                     exits_queued = sum(1 for w in position_watches.values() if w.get("action") == "exit")
                     max_new = max(0, int(PRESETS[bot_key]["config"]["max_positions"]) - (len(positions) - exits_queued))
                     if approved_pool and max_new > 0:
-                        comm = autopilot_ai.committee_select(db, ai_client, d, bot_key, approved_pool, positions, day_regime, max_new)
+                        comm = autopilot_ai.committee_select(db, ai_client, d, bot_key, approved_pool, positions, day_regime, max_new, playbook=lessons)
                         committee_sel = comm.get("selected_symbols")
                         ai_decisions_today.append({"symbol": autopilot_ai.PORTFOLIO_SYMBOL, "kind": "committee", **comm})
             except (autopilot_ai.TokenBudgetExceeded, autopilot_ai.AIUnavailable) as exc:
@@ -2141,6 +2144,9 @@ def run_intraday_cycle(db) -> dict[str, Any]:
             ai_watches: dict[str, dict[str, Any]] = {}
             bot_warning = bot["warning"]
             if bool(bot["config"].get("use_ai")) and ai_client.enabled:
+                import autopilot_learn
+                pb = autopilot_learn.get_latest_playbook(db, bot["key"])
+                lessons = pb["lessons"] if pb else None
                 pending_buys = [o for o in (state.get("pending_orders") or []) if o.get("side") == "buy"]
                 positions = state.get("positions") or {}
                 pending_due = [cp for cp in due_slots if cp not in done_cps]
@@ -2156,6 +2162,7 @@ def run_intraday_cycle(db) -> dict[str, Any]:
                                 prev_c = _finite(prev_closes.get(sym))
                                 rev = autopilot_ai.review_open_gate(
                                     db, ai_client, today, active_slot, bot["key"], o, bars[sym]["open"], prev_c, ctx,
+                                    playbook=lessons,
                                 )
                                 open_gate_reviews[sym] = rev
                                 ai_calls += 1
@@ -2165,7 +2172,8 @@ def run_intraday_cycle(db) -> dict[str, Any]:
                                     continue
                                 ctx = autopilot_ai.build_symbol_context(db, sym, None, None, intraday_news_ttl=1800)
                                 watch = autopilot_ai.watch_position_intraday(
-                                    db, ai_client, today, active_slot, bot["key"], sym, pos, bars[sym], ctx, trigger="scheduled",
+                                    db, ai_client, today, active_slot, bot["key"], sym, pos, bars[sym], ctx,
+                                    trigger="scheduled", playbook=lessons,
                                 )
                                 ai_watches[sym] = watch
                                 ai_calls += 1
@@ -2200,7 +2208,8 @@ def run_intraday_cycle(db) -> dict[str, Any]:
                         slot_tag = now_ny.strftime("%H:%M")
                         ctx = autopilot_ai.build_symbol_context(db, sym, None, None, intraday_news_ttl=900)
                         watch = autopilot_ai.watch_position_intraday(
-                            db, ai_client, today, slot_tag, bot["key"], sym, pos, b_bar, ctx, trigger="drop_alert",
+                            db, ai_client, today, slot_tag, bot["key"], sym, pos, b_bar, ctx,
+                            trigger="drop_alert", playbook=lessons,
                         )
                         ai_watches[sym] = watch
                         alert_ts[sym] = now_utc.isoformat()
@@ -2272,12 +2281,14 @@ def run_intraday_cycle(db) -> dict[str, Any]:
 
 async def loop():
     await asyncio.sleep(30)
+    import autopilot_learn
     while True:
         try:
             db = _db()
             await asyncio.to_thread(run_daily_cycle, db)
             await asyncio.to_thread(run_intraday_cycle, db)
             await asyncio.to_thread(refresh_backtests, db, force=False)
+            await asyncio.to_thread(autopilot_learn.run_scheduled_learning, db)
         except Exception:
             log.exception("완전 자동매매 백그라운드 루프 오류")
         await asyncio.sleep(300)
@@ -2623,3 +2634,72 @@ async def trigger_run():
 async def trigger_backtest():
     updated = await asyncio.to_thread(refresh_backtests, _db(), force=True)
     return {"updated": updated, "overview": await asyncio.to_thread(overview)}
+
+
+@router.get("/autopilot/learning")
+def get_learning():
+    import autopilot_learn
+    return autopilot_learn.learning_overview(_db())
+
+
+@router.post("/autopilot/learning/review")
+async def trigger_learning_review():
+    import autopilot_learn
+    db = _db()
+    res = await asyncio.to_thread(autopilot_learn.refresh_ai_playbook, db, force=True)
+    return {"result": res, "learning": await asyncio.to_thread(autopilot_learn.learning_overview, db)}
+
+
+@router.post("/autopilot/learning/propose")
+async def trigger_learning_propose():
+    import autopilot_learn
+    db = _db()
+    res = await asyncio.to_thread(autopilot_learn.evaluate_param_proposals, db, force=True)
+    return {"result": res, "learning": await asyncio.to_thread(autopilot_learn.learning_overview, db)}
+
+
+@router.post("/autopilot/proposals/{proposal_id}/apply")
+async def apply_learning_proposal(proposal_id: int):
+    import autopilot_learn
+    db = _db()
+    try:
+        prop = await asyncio.to_thread(autopilot_learn.apply_proposal, db, proposal_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {
+        "proposal": prop,
+        "learning": await asyncio.to_thread(autopilot_learn.learning_overview, db),
+        "overview": await asyncio.to_thread(overview),
+    }
+
+
+@router.post("/autopilot/proposals/{proposal_id}/reject")
+async def reject_learning_proposal(proposal_id: int):
+    import autopilot_learn
+    db = _db()
+    try:
+        prop = await asyncio.to_thread(autopilot_learn.reject_proposal, db, proposal_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"proposal": prop, "learning": await asyncio.to_thread(autopilot_learn.learning_overview, db)}
+
+
+@router.post("/autopilot/proposals/{proposal_id}/rollback")
+async def rollback_learning_proposal(proposal_id: int):
+    import autopilot_learn
+    db = _db()
+    try:
+        prop = await asyncio.to_thread(autopilot_learn.rollback_proposal, db, proposal_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {
+        "proposal": prop,
+        "learning": await asyncio.to_thread(autopilot_learn.learning_overview, db),
+        "overview": await asyncio.to_thread(overview),
+    }
