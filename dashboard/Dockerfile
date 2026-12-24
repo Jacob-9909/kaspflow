@@ -21,7 +21,7 @@ COPY . .
 RUN npm run build
 
 # ---------- 2단계: 서빙 ----------
-FROM nginx:1.29-alpine
+FROM nginx:1.31-alpine
 
 # 커스텀 nginx 설정(정적 서빙 + /api 프록시) 적용
 COPY nginx.conf /etc/nginx/conf.d/default.conf
