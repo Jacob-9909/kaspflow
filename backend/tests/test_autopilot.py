@@ -2,7 +2,7 @@
 import json
 import sys
 import unittest
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -43,6 +43,17 @@ def _synth_df(n=300, start_px=100.0, drift=0.001, seed=0):
 
 
 class AutopilotTest(unittest.TestCase):
+    def test_pending_preview(self):
+        bot = dict(id=1, key="test", name="test", description="", capital=100, config={}, status="active",
+                   started=datetime.now(ap.NY), warning=None, halt_reason=None, backtest_summary=None,
+                   backtest_updated_at=None)
+        mark = (date.today(), 100, 100, None, None, 0, "risk_on", {
+            "pending_orders": [{"symbol": "MSFT", "side": "buy", "score_detail": {"score": 1}}],
+        })
+        summary = ap._summarize_bot(bot, mark, 1, 0, (0, 0, 0))
+        self.assertEqual(summary["pending_preview"], [{"symbol": "MSFT", "side": "buy"}])
+        self.assertEqual(ap._summarize_bot(bot, None, 0, 0, (0, 0, 0))["pending_preview"], [])
+
     def test_score_candidates_liquidity_trend_and_ranking(self):
         feats = {
             "ILLIQ": _feat(dv20=1_000_000.0, rel_6m=0.50),

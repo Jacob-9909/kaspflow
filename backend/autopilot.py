@@ -2305,12 +2305,13 @@ def _summarize_bot(bot: dict[str, Any], last_mark, days_count: int, min_dd: floa
         live_cagr = (equity_f / capital) ** (252 / max(days_count, 1)) - 1.0 if days_count >= 20 and equity_f > 0 else None
         vs_spy = live_ret - spy_ret if spy_ret is not None else None
         open_positions = len(state.get("positions", {}))
-        pending_count = len(state.get("pending_orders", []))
+        pending = state.get("pending_orders", [])
         last_day = day.isoformat()
     else:
         equity_f = cash_f = capital
         live_ret = live_cagr = spy_ret = qqq_ret = vs_spy = None
-        open_positions = pending_count = 0
+        open_positions = 0
+        pending = []
         last_day = None
         regime = "risk_on"
     return {
@@ -2324,7 +2325,8 @@ def _summarize_bot(bot: dict[str, Any], last_mark, days_count: int, min_dd: floa
         "spy_ret": _f(spy_ret, 6), "qqq_ret": _f(qqq_ret, 6), "vs_spy": _f(vs_spy, 6),
         "trades": int(total_fills), "closed_sells": int(closed_sells),
         "live_win_rate": _f(win_sells / closed_sells, 4) if closed_sells > 0 else None,
-        "open_positions": open_positions, "pending_count": pending_count,
+        "open_positions": open_positions, "pending_count": len(pending),
+        "pending_preview": [{"symbol": o["symbol"], "side": o["side"]} for o in pending],
         "backtest_summary": bot["backtest_summary"],
         "backtest_updated_at": bot["backtest_updated_at"].isoformat() if bot["backtest_updated_at"] else None,
     }

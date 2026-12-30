@@ -931,7 +931,7 @@ details summary:hover { color: var(--text); }
   .brand small { display: none; }
   .topsearch { max-width: none; }
   /* 토스 앱 하단 막대처럼: 아이콘 위, 이름 아래, 고른 메뉴만 진한 색 */
-  .topnav { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; justify-self: stretch; justify-content: space-around; gap: 0;
+  .topnav { position: fixed; height: auto; z-index: 30; left: 0; right: 0; bottom: 0; justify-self: stretch; justify-content: space-around; gap: 0;
     padding: 4px var(--s2) calc(4px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--chrome) 92%, transparent);
     backdrop-filter: blur(16px) saturate(1.4); box-shadow: 0 -1px 0 var(--border); border-radius: var(--r-lg) var(--r-lg) 0 0; }
   .topnav button, .topnav a { flex: 1; flex-direction: column; gap: 2px; min-height: 56px; font-size: var(--fs-caption); padding: 0 var(--s1); color: var(--text-faint); }

@@ -84,8 +84,8 @@ export default function Desk(props: Props) {
         <>
           <SubNav label="AI 자동매매 보기" active={sub === "custom" ? "paper" : "autopilot"}
             onPick={k => navigate(k, symbol)} items={[
-              { key: "autopilot", label: "완전 자동매매 (무인 5봇)" },
-              { key: "paper", label: "직접 만든 가상 계좌" },
+              { key: "autopilot", label: "자동매매 현황" },
+              { key: "paper", label: "직접 만든 계좌" },
             ]} />
           {sub === "custom"
             ? <Ledger key="paper" symbol={symbol} onPick={analyze} paper />
