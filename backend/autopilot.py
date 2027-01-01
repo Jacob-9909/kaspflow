@@ -1257,7 +1257,7 @@ def _pair_round_trips(
 
         q_list = queues.get(sym)
         buy = q_list.pop(0) if q_list else None
-        entry_day = str(buy["fill_day"]) if buy else (str(o["signal_day"]) if o.get("signal_day") else None)
+        entry_day = str(buy["fill_day"]) if buy else None
         exit_day = str(o["fill_day"]) if o.get("fill_day") else None
         entry_px = (buy.get("fill_px") if buy.get("fill_px") is not None else buy.get("open_px")) if buy else None
         exit_px = o.get("fill_px") if o.get("fill_px") is not None else o.get("open_px")
@@ -1297,7 +1297,8 @@ def _pair_round_trips(
             "entry_day": entry_day,
             "exit_day": None,
             "qty": int(pos.get("qty") or 0),
-            "entry_px": _f(pos.get("avg_cost") or pos.get("entry_px"), 4),
+            "entry_px": _f(buy.get("fill_px") if buy and buy.get("fill_px") is not None
+                           else pos.get("avg_cost") or pos.get("entry_px"), 4),
             "exit_px": _f(pos.get("close"), 4),
             "fee": _f(buy.get("fee") if buy else 0.0, 4),
             "pnl": _f(unrealized, 2),
@@ -2332,6 +2333,46 @@ def _summarize_bot(bot: dict[str, Any], last_mark, days_count: int, min_dd: floa
     }
 
 
+def _live_trades(c, bot_id: int, state: dict, limit: int = 400) -> list[dict]:
+    fill_rows = c.execute(
+        """SELECT signal_day, fill_day, symbol, side, exit_kind, status, qty, open_px, fill_px, fee, pnl, pnl_pct, reason
+        FROM stock.autopilot_order
+        WHERE bot_id=%s AND status='filled' AND side IN ('buy','sell')
+        ORDER BY fill_day DESC, id DESC LIMIT %s""",
+        (bot_id, limit),
+    ).fetchall()
+    fills_asc = [
+        {
+            "signal_day": o[0].isoformat(), "fill_day": o[1].isoformat(),
+            "symbol": o[2], "side": o[3], "exit_kind": o[4], "status": o[5],
+            "qty": int(o[6]), "open_px": _f(o[7], 4), "fill_px": _f(o[8], 4),
+            "fee": _f(o[9], 4), "pnl": _f(o[10], 2), "pnl_pct": _f(o[11], 6),
+            "reason": o[12] or "",
+        }
+        for o in reversed(fill_rows)
+    ]
+    return _pair_round_trips(fills_asc, state.get("positions"))
+
+
+def _preview_prices(c, bots: list[dict]) -> dict:
+    # 일봉을 한 번에 읽고 같은 종목을 여러 전략에서 공유한다.
+    prefix = "desk:raw_daily:"
+    keys = {prefix + trade["symbol"] for bot in bots for trade in bot["chart_trades"]}
+    if not keys:
+        return {}
+    rows = c.execute(
+        """SELECT key, jsonb_path_query_array(payload, '$.t[last - 89 to last]'),
+                       jsonb_path_query_array(payload, '$.c[last - 89 to last]')
+        FROM stock.cache
+        WHERE key = ANY(%s) AND fetched_at > now() - interval '30 days'""",
+        (list(keys),),
+    ).fetchall()
+    return {
+        key[len(prefix):]: [(day, price) for day, price in zip(days, prices) if price is not None]
+        for key, days, prices in rows if days and prices
+    }
+
+
 @router.get("/autopilot")
 def overview():
     db = _db()
@@ -2357,7 +2398,11 @@ def overview():
                 FROM stock.autopilot_order WHERE bot_id=%s""",
                 (bid,),
             ).fetchone()
-            bots_out.append(_summarize_bot(bot, last_mark, int(days_count), float(min_dd), stats))
+            summary = _summarize_bot(bot, last_mark, int(days_count), float(min_dd), stats)
+            trades = _live_trades(c, bid, last_mark[7] if last_mark else {}, limit=100)
+            summary["chart_trades"] = trades[:summary["open_positions"] + 12]
+            bots_out.append(summary)
+        chart_prices = _preview_prices(c, bots_out)
         last_run = c.execute(
             """SELECT started_at, finished_at, session_day, universe_size, regime, bots_settled, orders_filled, error
             FROM stock.autopilot_run ORDER BY id DESC LIMIT 1"""
@@ -2422,6 +2467,7 @@ def overview():
     }
     return {
         "bots": bots_out,
+        "chart_prices": chart_prices,
         "last_run": run_info,
         "running": bool(_state_info["running"]),
         "regime": run_info["regime"] if run_info and run_info["regime"] else (bots_out[0]["regime"] if bots_out else "risk_on"),
@@ -2448,13 +2494,7 @@ def _bot_detail(db, bot_id: int) -> dict[str, Any]:
             FROM stock.autopilot_order WHERE bot_id=%s ORDER BY fill_day DESC, id DESC LIMIT 200""",
             (bot_id,),
         ).fetchall()
-        fill_rows = c.execute(
-            """SELECT signal_day, fill_day, symbol, side, exit_kind, status, qty, open_px, fill_px, fee, pnl, pnl_pct, reason
-            FROM stock.autopilot_order
-            WHERE bot_id=%s AND status='filled' AND side IN ('buy','sell')
-            ORDER BY fill_day ASC, id ASC LIMIT 400""",
-            (bot_id,),
-        ).fetchall()
+        live_trades = _live_trades(c, bot_id, marks[-1][7] if marks else {})
     total_fills = sum(1 for o in orders if o[4] in ("buy", "sell") and o[6] == "filled")
     closed_sells = sum(1 for o in orders if o[4] == "sell" and o[6] == "filled")
     win_sells = sum(1 for o in orders if o[4] == "sell" and o[6] == "filled" and o[11] is not None and float(o[11]) > 0)
@@ -2511,17 +2551,6 @@ def _bot_detail(db, bot_id: int) -> dict[str, Any]:
         }
         for o in orders
     ]
-    fills_asc = [
-        {
-            "signal_day": o[0].isoformat(), "fill_day": o[1].isoformat(),
-            "symbol": o[2], "side": o[3], "exit_kind": o[4], "status": o[5],
-            "qty": int(o[6]), "open_px": _f(o[7], 4), "fill_px": _f(o[8], 4),
-            "fee": _f(o[9], 4), "pnl": _f(o[10], 2), "pnl_pct": _f(o[11], 6),
-            "reason": o[12] or "",
-        }
-        for o in fill_rows
-    ]
-    live_trades = _pair_round_trips(fills_asc, marks[-1][7].get("positions") if marks else None)
     import autopilot_ai
     return {
         "bot": summary,

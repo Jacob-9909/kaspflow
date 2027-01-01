@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getJSON, type Candle, type Marker, type Point } from "../api";
 import { dateTime, dirClass, pct } from "../format";
 import { EquityChart, PriceChart, type PriceLevel } from "./Charts";
-import { summarizeAccounts } from "./autopilotSummary";
+import { summarizeAccounts, tradeWindow } from "./autopilotSummary";
 import "./autopilot.css";
 
 type TradeOrder = {
@@ -49,6 +49,7 @@ type BotSummary = {
   live_mdd: number | null; spy_ret: number | null; qqq_ret: number | null; vs_spy: number | null;
   trades: number; closed_sells: number; live_win_rate: number | null;
   open_positions: number; pending_count: number;
+  chart_trades?: TradeRecord[];
   pending_preview?: { symbol: string; side: "buy" | "sell" }[];
   backtest_summary: BacktestSummary | null; backtest_updated_at: string | null;
 };
@@ -81,6 +82,7 @@ type IntradayInfo = {
   last_tick_at: string | null;
 };
 type Overview = {
+  chart_prices?: Record<string, PriceHistory>;
   bots: BotSummary[]; last_run: RunInfo | null; running: boolean; regime: string;
   ai_status?: AIStatus; briefing?: AIBriefing | null;
   recent_orders?: TradeOrder[];
@@ -286,6 +288,124 @@ function orderPreview(bot: BotSummary) {
   return `예정 ${orders.join(", ")}${rest > 0 ? ` 외 ${rest}건` : ""}`;
 }
 
+type TradeFilter = "all" | "open" | "closed";
+type PriceHistory = [string, number][];
+const exitText: Record<string, string> = {
+  tp: "목표가 도달", sl: "손절가 도달", trailing: "고점에서 하락", time_stop: "보유 기한 도달",
+  signal: "매도 신호", regime: "시장 변화", fundamental: "실적 악화", ai_risk: "AI 위험 감지", kill_switch: "손실 한도 도달",
+};
+const shortDay = (day: string) => day.slice(5).replace("-", "/");
+
+function TradeLine({ prices, trade }: { prices?: PriceHistory; trade: TradeRecord }) {
+  // 장중 처음 편입된 종목은 장 마감 전까지 일봉 캐시가 없을 수 있다.
+  const [history, setHistory] = useState<PriceHistory>();
+  const missing = !prices?.length;
+  useEffect(() => {
+    if (!missing) return;
+    let active = true;
+    getJSON<BotChartData>(`/desk/autopilot/chart/${encodeURIComponent(trade.symbol)}?adjusted=false&days=90`)
+      .then(data => {
+        if (active) setHistory(data.adjusted ? [] : data.candles.map(([time, , , , close]) =>
+          [new Date(time * 1000).toISOString().slice(0, 10), close]));
+      })
+      .catch(() => { if (active) setHistory([]); });
+    return () => { active = false; };
+  }, [missing, trade.symbol]);
+  if (missing && !history) return <span className="ap-no-price">시세 불러오는 중…</span>;
+  const { line, points, start, end } = tradeWindow(missing ? history ?? [] : prices, trade);
+  if (!line.length) return <span className="ap-no-price">일별 시세가 부족합니다</span>;
+  return <svg className="ap-trace" viewBox="0 0 320 110" role="img"
+    aria-label={`${trade.symbol} 종가 추이, ${start}부터 ${end}까지`}>
+    <path className="ap-guides" d="M10 23H310 M10 50H310 M10 77H310" />
+    <polyline points={line} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+    {points.map(({ x, y, buy }) => <g key={buy ? "buy" : "sell"} className={buy ? "up" : "down"}
+      transform={`translate(${x} ${y})`}>
+      <circle r="3.5" fill="currentColor" stroke="var(--surface)" strokeWidth="1.5" />
+      <path d="M0 5L-6 12H-2V19H2V12H6Z" fill="currentColor" transform={buy ? undefined : "rotate(180)"} />
+    </g>)}
+    <text x="10" y="106">{shortDay(start)}</text>
+    <text x="310" y="106" textAnchor="end">{shortDay(end)}</text>
+  </svg>;
+}
+
+function TradeBoard({ bots, prices, onDetail }: {
+  bots: BotSummary[]; prices: Record<string, PriceHistory>;
+  onDetail: (id: number, tab?: SubTab, trade?: TradeRecord) => void;
+}) {
+  const [filter, setFilter] = useState<TradeFilter>("all");
+  const [strategy, setStrategy] = useState<number>();
+  const [limit, setLimit] = useState(6);
+  const selected = bots.find(b => b.id === strategy);
+  const groups = (selected ? [selected] : bots).map(bot => (bot.chart_trades ?? [])
+    .filter(t => filter === "all" || t.open === (filter === "open"))
+    .map(trade => ({ bot, trade, day: trade.exit_day ?? trade.entry_day ?? "" }))
+    .sort((a, b) => Number(b.trade.open) - Number(a.trade.open) || b.day.localeCompare(a.day)));
+  // 첫 화면에서 거래가 잦은 전략 하나가 나머지 전략을 가리지 않게 한다.
+  const first = groups.flatMap(g => g.slice(0, 1));
+  const rest = groups.flatMap(g => g.slice(1)).sort((a, b) => b.day.localeCompare(a.day));
+  const other = rest.find(item => !first.some(f => f.trade.open === item.trade.open));
+  const trades = other ? [...first, other, ...rest.filter(item => item !== other)] : [...first, ...rest];
+
+  return <section className="ap-board">
+    <div className="ap-board-head">
+      <h3><Icon name="chart-no-axes-combined" />전략별 투자 현황</h3>
+      {selected
+        ? <button className="ap-link" onClick={() => { setStrategy(undefined); setLimit(6); }}>전체 전략 보기</button>
+        : <span className="hint">전략을 누르면 해당 거래만 표시됩니다.</span>}
+    </div>
+    <div className="ap-accounts">
+      {bots.map(bot => <div key={bot.id} className="ap-strategy">
+        <button className="ap-account" aria-pressed={bot.id === selected?.id}
+          onClick={() => { setStrategy(bot.id === selected?.id ? undefined : bot.id); setLimit(6); }}>
+          <b>{shortName(bot)}</b>
+          <span><strong className={dirClass(bot.live_ret, 0)}>{bot.live_ret == null ? "정산 대기" : fmtPct(bot.live_ret)}</strong>
+            {bot.live_ret != null && <small>{signedMoney(bot.equity - bot.capital)}</small>}</span>
+          <small>보유 {bot.open_positions}종목 · {usdInt.format(bot.equity - bot.cash)}
+            <span className="ap-mobile-state">{bot.status !== "active" ? ` · ${STATUS_LABEL[bot.status]}` : bot.pending_count ? ` · 예정 ${bot.pending_count}건` : ""}</span>
+          </small>
+          <small className="ap-tickers">{bot.chart_trades?.filter(t => t.open).map(t => t.symbol).join(" · ") || "보유 종목 없음"}</small>
+        </button>
+        <button className="ap-link" onClick={() => onDetail(bot.id)} aria-label={`${shortName(bot)} 상세 보기, ${orderPreview(bot)}`}>
+          <span>{orderPreview(bot)}</span><Icon name="chevron-right" />
+        </button>
+      </div>)}
+    </div>
+    <div className="ap-board-head">
+      <h3>{selected ? shortName(selected) : "전체 전략"} · 종목별 매매</h3>
+      <div className="ap-seg" role="group" aria-label="거래 상태">
+        {([["all", "전체"], ["open", "보유 중"], ["closed", "청산 완료"]] as const).map(([key, label]) =>
+          <button key={key} aria-pressed={key === filter} onClick={() => { setFilter(key); setLimit(6); }}>{label}</button>)}
+      </div>
+    </div>
+    <div className="ap-key">
+      <span>종가 흐름 · <b className="up">▲ 매수</b> · <b className="down">▼ 매도(청산)</b></span>
+      <span>전략별 최근 청산 최대 12건 · 차트를 눌러 매매 근거 확인</span>
+    </div>
+    <div className="ap-trace-grid">
+      {trades.slice(0, limit).map(({ bot, trade: t }) => <button key={bot.id + ":" + makeTradeKey(t)}
+        className="ap-trace-item" onClick={() => onDetail(bot.id, "trades", t)}>
+        <span className="ap-trace-title">
+          <span><b>{t.symbol}</b> {t.qty}주 {t.open ? "보유" : "청산 완료"}</span>
+          <strong className={dirClass(t.pnl_pct, 0)}>{fmtPct(t.pnl_pct)}</strong>
+        </span>
+        <span className="ap-trace-meta"><span>{shortName(bot)}</span>
+          <span>{t.open ? "평가" : "확정"} 손익 {money(t.pnl)}</span>
+        </span>
+        <TradeLine prices={prices[t.symbol]} trade={t} />
+        <span className="ap-trace-row"><span><b className="up">▲ 매수</b> {t.entry_day ?? "일자 미확인"}</span>{money(t.entry_px)}</span>
+        <span className="ap-trace-row">{t.open
+          ? <><span>최근 평가가 {bot.last_day}</span>{money(t.exit_px)}</>
+          : <><span><b className="down">▼ 매도</b> {t.exit_day}</span>{money(t.exit_px)}</>}</span>
+        <span className="ap-trace-reason">{t.open
+          ? `손절 ${money(Math.max(t.stop_px ?? 0, t.trailing_px ?? 0) || null)} · 목표 ${money(t.target_px)}`
+          : `청산 이유 · ${exitText[t.exit_kind ?? ""] ?? t.exit_reason}`}<Icon name="chevron-right" /></span>
+      </button>)}
+    </div>
+    {!trades.length && <p className="ap-pad hint">해당하는 거래가 없습니다.</p>}
+    {trades.length > limit && <button className="btn ap-load" onClick={() => setLimit(limit + 6)}>차트 더 보기 ({limit}/{trades.length})</button>}
+  </section>;
+}
+
 function fmtDetail(detail: Record<string, unknown> | null | undefined) {
   if (!detail) return "—";
   return Object.entries(detail).map(([k, v]) => {
@@ -330,6 +450,7 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   const [learning, setLearning] = useState<LearningOverview>();
   const [learnNotice, setLearnNotice] = useState("");
   const [selectedId, setSelectedId] = useState<number>();
+  const overviewScroll = useRef(0);
   const [detail, setDetail] = useState<BotDetail>();
   const [chartMode, setChartMode] = useState<"backtest" | "live">("live");
   const [subTab, setSubTab] = useState<SubTab>("queue");
@@ -419,6 +540,7 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   const sortedAllTrades = useMemo(() => sortTrades(activeTrades, tradeSort), [activeTrades, tradeSort]);
 
   useEffect(() => {
+    if (!detail) return;
     if (!symbolGroups.length) {
       setChartSym("");
       setFocusedKey(null);
@@ -428,7 +550,7 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
       setChartSym((sortedSymbolGroups[0] ?? symbolGroups[0]).symbol);
       setFocusedKey(null);
     }
-  }, [symbolGroups, sortedSymbolGroups, chartSym]);
+  }, [detail, symbolGroups, sortedSymbolGroups, chartSym]);
 
   const activeGroup = useMemo(
     () => symbolGroups.find(g => g.symbol === chartSym) ?? sortedSymbolGroups[0] ?? symbolGroups[0],
@@ -591,21 +713,23 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
   const needsAttention = issues.length > 0 || !!run?.error || ai?.enabled === false;
   const proposalBot = learning?.proposals.find(p => p.status === "pending")?.bot_id;
   const recent = crossBotOrders.filter(o => o.status === "filled" && (o.side === "buy" || o.side === "sell"));
-  function openBot(id?: number, tab: SubTab = "queue") {
+  function openBot(id?: number, tab: SubTab = "queue", trade?: TradeRecord) {
+    if (id != null) overviewScroll.current = window.scrollY;
     setSelectedId(id);
     setLearnNotice("");
     setSubTab(tab);
     setTradeView("live");
     setChartMode("live");
-    setFocusedKey(null);
+    setChartSym(trade?.symbol ?? "");
+    setFocusedKey(trade ? makeTradeKey(trade) : null);
     setDetail(undefined);
-    window.scrollTo(0, 0);
+    requestAnimationFrame(() => window.scrollTo(0, id == null ? overviewScroll.current : 0));
   }
 
   return <section className="ap">
     {alert}
     {run?.error && <div className="banner error" role="alert">최근 자동 점검에 실패했습니다. {run.error}</div>}
-    {selectedId == null ? <>
+    <div className="ap-home" hidden={selectedId != null}>
       <div className="ap-overview" aria-live="polite">
         <header className="ap-total">
           <div>
@@ -659,39 +783,16 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
         </details>}
       </div>
 
-      <div className="ap-columns">
-        <section className="ap-strategies">
-          <h3><Icon name="chart-no-axes-combined" />전략별 수익률</h3>
-          <p>{totals.profit == null ? "첫 정산 후 전략별 손익이 표시됩니다."
-            : totals.gains + totals.losses === 0 ? "정산된 전략 모두 원금과 같습니다."
-            : `수익이 난 전략은 ${totals.gains}개, 손실이 난 전략은 ${totals.losses}개입니다.`}</p>
-          {data.bots.map(b => <button type="button" className="ap-account" key={b.id} onClick={() => openBot(b.id)}>
-            <span><b>{shortName(b)}</b>
-              <small>보유 {b.open_positions}종목 · {orderPreview(b)}</small>
-            </span>
-            <span className="ap-scale" aria-hidden="true">
-              {b.live_ret != null && <i className={dirClass(b.live_ret, 0)} style={{width: `${50 * Math.abs(b.live_ret) / totals.scale}%`}} />}
-            </span>
-            <span className="ap-result">{b.live_ret == null ? "정산 대기" : <>
-              <b className={dirClass(b.live_ret, 0)}>{fmtPct(b.live_ret)}</b>
-              <small>{money(b.equity - b.capital)}</small>
-            </>}</span>
-            <Icon name="chevron-right" />
-          </button>)}
-          {!data.bots.length && <p role="status">첫 전략을 준비하고 있습니다.</p>}
-        </section>
-        <section className="ap-activity">
-          <h3><Icon name="history" />최근 거래</h3>
-          <p>종목을 누르면 분석 화면이 열립니다.</p>
-          {recent.slice(0, 5).map((o, i) => <button className="ap-fill" key={i} onClick={() => onPick(o.symbol)}>
-            <span><b>{o.symbol}</b><small>{o.fill_day}</small></span>
-            <span><b className={o.side === "buy" ? "up" : "down"}>{SIDE_LABEL[o.side]} {o.qty}주</b>
-              <small>주당 {money(o.fill_px)}</small>
-              {o.side === "sell" && o.pnl != null && <small>손익 {o.pnl > 0 ? "+" : ""}{money(o.pnl)}</small>}</span>
-          </button>)}
-          {!recent.length && <p className="ap-pad">최근 주문 중 체결된 매매가 없습니다.</p>}
-        </section>
-      </div>
+      {data.bots.length > 0 && <TradeBoard bots={data.bots} prices={data.chart_prices ?? {}} onDetail={openBot} />}
+
+      {recent.length > 0 && <section className="ap-recent">
+        <h3><Icon name="history" />최근 거래</h3>
+        {recent.slice(0, 3).map((o, i) => <button key={i} onClick={() => onPick(o.symbol)}>
+          <span>{shortDay(o.fill_day)}</span> <b>{o.symbol}</b>
+          <b className={o.side === "buy" ? "up" : "down"}>{SIDE_LABEL[o.side]} {o.qty}주</b>
+          <span>{money(o.fill_px)}</span>
+        </button>)}
+      </section>}
 
       <div className="ap-more">
         {crossBotOrders.length > 0 && <details>
@@ -769,7 +870,8 @@ export default function Autopilot({ onPick }: { onPick: (s: string) => void }) {
             투자 한도에 맞춰 다음 거래일에 주문하고, 장중에는 5분마다 매도 조건을 확인합니다.</p>
         </details>
       </div>
-    </> : <>
+    </div>
+    {selectedId != null && <>
       <button className="ap-back" disabled={busy} onClick={() => openBot()}><Icon name="arrow-left" />전체 전략 보기</button>
       {!detail && !error && <p role="status">전략을 불러오는 중입니다.</p>}
     {detail?.bot.id === selectedId && <div className="ap-panel ap-desk">

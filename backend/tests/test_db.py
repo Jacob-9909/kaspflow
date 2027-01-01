@@ -37,6 +37,29 @@ class TestDB(unittest.TestCase):
         self.assertIsNone(self.db.get(key, 3600))
         self.assertTrue(self.db.ping())
 
+    def test_autopilot_chart_data(self):
+        import autopilot as ap
+        with self.db.pool.connection() as c, c.transaction(force_rollback=True):
+            c.execute(ap.SCHEMA)
+            bid = c.execute("""INSERT INTO stock.autopilot_bot(key,name,description,config)
+                VALUES (%s,'test','','{}') RETURNING id""", (str(uuid.uuid4()),)).fetchone()[0]
+            c.execute("""INSERT INTO stock.autopilot_order
+                (bot_id,signal_day,fill_day,symbol,side,status,qty,fill_px,exit_kind)
+                VALUES (%s,'2026-12-21','2026-12-22','TEST','buy','filled',1,100,NULL),
+                       (%s,'2026-12-22','2026-12-22','TEST','sell','filled',1,95,'sl'),
+                       (%s,'2026-12-22','2026-12-23','TEST','buy','skipped',0,NULL,NULL)""",
+                      (bid, bid, bid))
+            trades = ap._live_trades(c, bid, {})
+            self.assertEqual(len(trades), 1)
+            self.assertEqual(trades[0]["entry_day"], "2026-12-22")
+            self.assertEqual(trades[0]["exit_kind"], "sl")
+            self.assertIsNone(ap._live_trades(c, bid, {}, limit=1)[0]["entry_day"])
+            c.execute("""INSERT INTO stock.cache(key,payload,fetched_at)
+                VALUES ('desk:raw_daily:TEST','{"t":["2026-12-21","2026-12-22"],"c":[99,95]}',now())
+                ON CONFLICT (key) DO UPDATE SET payload=excluded.payload, fetched_at=now()""")
+            prices = ap._preview_prices(c, [{"chart_trades": trades}] * 2)
+            self.assertEqual(prices, {"TEST": [("2026-12-21", 99), ("2026-12-22", 95)]})
+
     def test_runs(self):
         rid = str(uuid.uuid4())
         result = {"symbol": "TST", "name": "Test", "horizon": "mid", "quote": {"price": 12.5},

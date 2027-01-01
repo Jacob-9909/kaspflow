@@ -295,6 +295,7 @@ class AutopilotTest(unittest.TestCase):
         # Open position first
         self.assertTrue(trips[0]["open"])
         self.assertEqual(trips[0]["symbol"], "NVDA")
+        self.assertEqual(trips[0]["entry_px"], 130.0)
         self.assertEqual(trips[0]["pnl"], 49.7)
         self.assertEqual(trips[0]["stop_px"], 120.0)
         self.assertEqual(trips[0]["target_px"], 155.0)
